@@ -1,0 +1,9 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true && ([ -x .venv/bin/python ] || python3 -m venv .venv) && .venv/bin/pip install --no-input -r requirements.txt && line=\"export PATH=\\\"$(pwd)/.venv/bin:\\$PATH\\\"\" && (grep -qxF \"$line\" ~/.bashrc 2>/dev/null || echo \"$line\" >> ~/.bashrc) && if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then docker compose up -d; for i in $(seq 1 15); do if docker compose exec -T postgres pg_isready -U tradingbot -d tradingbot >/dev/null 2>&1 && docker compose exec -T redis redis-cli ping >/dev/null 2>&1; then break; fi; sleep 1; done; fi",
+  "terminals": [
+    {
+      "name": "Market Data API",
+      "command": ".venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app"
+    }
+  ]
+}
