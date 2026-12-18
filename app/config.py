@@ -17,12 +17,12 @@ class Settings(BaseSettings):
     )
 
     app_env: Literal["dev", "test", "prod"] = "dev"
-    redis_url: str = "redis://localhost:6379/0"
-    postgres_url: str = "postgresql://tradingbot:tradingbot@localhost:5432/tradingbot"
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    postgres_url: str = "postgresql://tradingbot:tradingbot@127.0.0.1:5432/tradingbot"
     stale_threshold_seconds: int = Field(default=30, ge=1)
     kite_api_key: str = ""
     kite_api_secret: str = ""
-    kite_redirect_url: str = "http://localhost:8000/auth/callback"
+    kite_redirect_url: str = "http://127.0.0.1:8000/auth/callback"
     allow_mock_auth: bool = False
     harness_admin_token: str = ""
     kite_session_enc_key: str = Field(default_factory=lambda: Fernet.generate_key().decode("ascii"))

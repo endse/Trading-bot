@@ -25,6 +25,8 @@ def isolated_api_client(monkeypatch):
             return row[0] if row else None
 
     monkeypatch.setattr(main_mod.redis_store, "_client", MemRedis())
+    monkeypatch.setattr(main_mod.harness_store, "open", lambda: None)
+    monkeypatch.setattr(main_mod.harness_store, "_pool", None)
     monkeypatch.setattr(main_mod.postgres_store, "healthcheck", lambda: True)
     monkeypatch.setattr(main_mod.postgres_store, "save_candle", lambda c: True)
     monkeypatch.setattr(main_mod.settings, "harness_admin_token", "super-secret-token")
@@ -178,3 +180,68 @@ def test_v1_auth_callback_fails_closed_when_mock_disabled(isolated_api_client, m
     assert resp.status_code == 502
     assert resp.json()["success"] is False
     assert resp.json()["error"]["code"] == "KITE_AUTH_FAILED"
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"symbol": "", "instrument_token": 1, "ltp": 100.0, "volume": 10, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "   ", "instrument_token": 1, "ltp": 100.0, "volume": 10, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": -5, "ltp": 100.0, "volume": 10, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": 0.0, "volume": 10, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": -10.0, "volume": 10, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": 100.0, "volume": -50, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": 100.0, "volume": 10, "bid": -1.0, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": 100.0, "volume": 10, "ask": -1.0, "timestamp": "2026-12-18T09:15:00"},
+        {"symbol": "RELIANCE", "instrument_token": 1, "ltp": 100.0, "volume": 10, "bid": 105.0, "ask": 100.0, "timestamp": "2026-12-18T09:15:00"},
+    ],
+)
+def test_v1_ticks_rejects_invalid_market_inputs(isolated_api_client, bad_payload):
+    client, _ = isolated_api_client
+    main_mod.settings.api_rate_limit_per_sec = 50
+    headers = {"Authorization": "Bearer super-secret-token"}
+    resp = client.post("/api/v1/ticks", json=bad_payload, headers=headers)
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["success"] is False
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_v1_router_404_405_and_inverted_candle_range(isolated_api_client):
+    client, _ = isolated_api_client
+
+    r404 = client.get("/api/v1/does-not-exist")
+    assert r404.status_code == 404
+    b404 = r404.json()
+    assert b404["success"] is False
+    assert b404["error"]["code"] == "HTTP_404"
+    assert "request_id" in b404["meta"]
+
+    r405 = client.delete("/api/v1/health")
+    assert r405.status_code == 405
+    b405 = r405.json()
+    assert b405["success"] is False
+    assert b405["error"]["code"] == "HTTP_405"
+
+    bad_range = client.get(
+        "/api/v1/candles/RELIANCE?timeframe=1m&start=2026-12-19T00:00:00Z&end=2026-12-18T00:00:00Z"
+    )
+    assert bad_range.status_code == 400
+    assert bad_range.json()["error"]["code"] == "INVALID_TIME_RANGE"
+
+
+def test_legacy_error_responses_preserve_deprecation_headers(isolated_api_client, monkeypatch):
+    client, _ = isolated_api_client
+
+    not_found = client.get("/market/UNKNOWNXYZ")
+    assert not_found.status_code == 404
+    assert not_found.headers.get("Deprecation") == "true"
+    assert "/api/v1/markets/UNKNOWNXYZ" in not_found.headers.get("Link", "")
+
+    monkeypatch.setattr(main_mod.settings, "allow_mock_auth", False)
+    monkeypatch.setattr(main_mod.settings, "kite_api_key", "")
+    cb_err = client.get("/auth/callback?request_token=abc")
+    assert cb_err.status_code == 502
+    assert cb_err.headers.get("Deprecation") == "true"
+    assert "/api/v1/auth/callback" in cb_err.headers.get("Link", "")
+

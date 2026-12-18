@@ -389,6 +389,15 @@ def test_settings_env_loading_and_ist_flush_ttl(monkeypatch):
     t_after = datetime(2026, 12, 18, 9, 0, 0, tzinfo=IST).astimezone(timezone.utc)
     assert seconds_until_next_kite_flush(t_after) == 75300
 
+    # Default local settings avoid Windows IPv6 localhost fallback stalls
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("POSTGRES_URL", raising=False)
+    monkeypatch.delenv("KITE_REDIRECT_URL", raising=False)
+    defaults = Settings(_env_file=None)
+    assert "127.0.0.1" in defaults.redis_url
+    assert "127.0.0.1" in defaults.postgres_url
+    assert "127.0.0.1" in defaults.kite_redirect_url
+
 
 def test_auth_login_and_callback_routes(monkeypatch):
     fake_store = {}

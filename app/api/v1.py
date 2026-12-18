@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from app.api.schemas import APIAppError, APIMeta, APIResponse
 from app.config import Settings
 from app.kite_auth import KiteAuthClient, KiteAuthError, public_session_summary
-from app.models import Tick
+from app.models import TickIngest
 from app.service import MarketDataService
 from app.storage import PostgresCandleStore, PostgresHarnessStore, RedisStateStore
 from app.time_utils import ensure_utc, seconds_until_next_kite_flush
@@ -33,11 +33,16 @@ def build_v1_router(
     def _meta(request: Request, *, next_cursor: str | None = None, has_more: bool | None = None) -> APIMeta:
         return APIMeta(request_id=_request_id(request), next_cursor=next_cursor, has_more=has_more)
 
+    def _check_pg() -> bool:
+        if harness_store._pool is not None:
+            return harness_store.healthcheck()
+        return candle_store.healthcheck()
+
     @router.get("/health", response_model=APIResponse[Dict[str, Any]])
     async def v1_health(request: Request):
         current = settings_getter()
         redis_ok = await run_in_threadpool(redis_store.ping)
-        pg_ok = await run_in_threadpool(candle_store.healthcheck)
+        pg_ok = await run_in_threadpool(_check_pg)
         pool = harness_store.pool_stats()
         return APIResponse(
             success=True,
@@ -107,7 +112,7 @@ def build_v1_router(
     async def v1_status_data(request: Request):
         snap = service.snapshot()
         redis_ok = await run_in_threadpool(redis_store.ping)
-        pg_ok = await run_in_threadpool(candle_store.healthcheck)
+        pg_ok = await run_in_threadpool(_check_pg)
         states = service.all_states()
         return APIResponse(
             success=True,
@@ -151,6 +156,12 @@ def build_v1_router(
 
         start_dt = ensure_utc(start) if start is not None else datetime(2020, 1, 1, tzinfo=timezone.utc)
         end_dt = ensure_utc(end) if end is not None else datetime.now(timezone.utc)
+        if start is not None and end is not None and start_dt > end_dt:
+            raise APIAppError(
+                status_code=400,
+                code="INVALID_TIME_RANGE",
+                message="start timestamp must be <= end timestamp",
+            )
         cursor_dt: datetime | None = None
         if cursor is not None:
             try:
@@ -207,11 +218,15 @@ def build_v1_router(
         dependencies=[Depends(write_guard)],
         response_model=APIResponse[Dict[str, Any]],
     )
-    async def v1_ingest_tick(request: Request, tick: Tick):
+    async def v1_ingest_tick(request: Request, tick: TickIngest):
         state, forming, closed = service.ingest_tick_with_bars(tick)
         await run_in_threadpool(redis_store.set_state, f"market:{state.symbol}", state.model_dump(mode="json"), ttl_seconds=300)
-        for candle in closed or forming:
-            await run_in_threadpool(candle_store.save_candle, candle)
+        to_persist = closed or forming
+        if harness_store._pool is not None and to_persist:
+            await run_in_threadpool(harness_store.save_candles_bulk, to_persist)
+        else:
+            for candle in to_persist:
+                await run_in_threadpool(candle_store.save_candle, candle)
         return APIResponse(
             success=True,
             data={"status": "accepted", "symbol": state.symbol, "ltp": state.ltp},
