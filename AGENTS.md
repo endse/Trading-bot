@@ -39,7 +39,7 @@ fi
 git worktree add -b <type>/<slug> ../Trading-bot-<slug> origin/main
 ```
 
-- **Location**: Place new worktrees in sibling directories (`../Trading-bot-<slug>`) outside the repo root so they stay untracked (this repository has no `.gitignore`).
+- **Location**: Place new worktrees in sibling directories (`../Trading-bot-<slug>`) outside the repo root so they stay cleanly isolated from local build/env artifacts (`.venv/`, `.pytest_cache/` are ignored via `.gitignore`).
 - **Branch naming**: Use `type/<slug>` prefixes (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`).
 - **Upstream tracking**: Do not push an empty branch on creation; push with `git push -u origin <type>/<slug>` on the first commit.
 - **Python environment**: Reuse the existing `.venv` already on `PATH` by default; only create a worktree-local `.venv` if `requirements.txt` or Python dependencies differ on that branch.

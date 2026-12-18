@@ -1,23 +1,49 @@
-version: "3.9"
-
 services:
   redis:
     image: redis:7-alpine
     container_name: tradingbot-redis
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   postgres:
     image: postgres:16-alpine
     container_name: tradingbot-postgres
     environment:
-      POSTGRES_DB: tradingbot
-      POSTGRES_USER: tradingbot
-      POSTGRES_PASSWORD: tradingbot
+      POSTGRES_DB: ${POSTGRES_DB:-tradingbot}
+      POSTGRES_USER: ${POSTGRES_USER:-tradingbot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tradingbot}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tradingbot} -d ${POSTGRES_DB:-tradingbot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: tradingbot-app
+    profiles: ["app"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_URL: postgresql://${POSTGRES_USER:-tradingbot}:${POSTGRES_PASSWORD:-tradingbot}@postgres:5432/${POSTGRES_DB:-tradingbot}
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
 
 volumes:
   postgres_data:
