@@ -35,3 +35,7 @@ logs/
 Thumbs.db
 *.swp
 *.swo
+
+# Frontend dependencies & compiled static bundle
+frontend/node_modules/
+frontend/dist/

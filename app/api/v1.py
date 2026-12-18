@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.api.schemas import APIAppError, APIMeta, APIResponse
 from app.config import Settings
@@ -14,6 +17,11 @@ from app.models import TickIngest
 from app.service import MarketDataService
 from app.storage import PostgresCandleStore, PostgresHarnessStore, RedisStateStore
 from app.time_utils import ensure_utc, seconds_until_next_kite_flush
+
+
+class KillSwitchRequest(BaseModel):
+    action: Literal["ACTIVATE", "RESET"]
+    reason: str = Field(default="Operator action", min_length=1, max_length=200)
 
 
 def build_v1_router(
@@ -232,6 +240,85 @@ def build_v1_router(
             data={"status": "accepted", "symbol": state.symbol, "ltp": state.ltp},
             meta=_meta(request),
             error=None,
+        )
+
+    @router.get("/kill-switch", response_model=APIResponse[Dict[str, Any]])
+    async def v1_get_kill_switch(request: Request):
+        raw_flag = await run_in_threadpool(redis_store.get_raw, "harness:killswitch:global")
+        state = service.get_kill_switch()
+        if raw_flag == "1":
+            state["active"] = True
+        elif raw_flag == "0" and state.get("updated_at") is None:
+            state["active"] = False
+        return APIResponse(success=True, data=state, meta=_meta(request), error=None)
+
+    @router.post(
+        "/kill-switch",
+        dependencies=[Depends(write_guard)],
+        response_model=APIResponse[Dict[str, Any]],
+    )
+    async def v1_post_kill_switch(request: Request, body: KillSwitchRequest):
+        if body.action == "ACTIVATE":
+            ks = service.activate_kill_switch(body.reason, source="operator")
+            await run_in_threadpool(redis_store.set_raw, "harness:killswitch:global", "1")
+        else:
+            ks = service.reset_kill_switch(body.reason, source="operator")
+            await run_in_threadpool(redis_store.set_raw, "harness:killswitch:global", "0")
+        await run_in_threadpool(redis_store.set_state, "harness:killswitch:meta", ks)
+        return APIResponse(success=True, data=ks, meta=_meta(request), error=None)
+
+    @router.get("/stream")
+    async def v1_sse_stream(request: Request, once: bool = False):
+        def _format_sse(event_id: int, event_name: str, data: Dict[str, Any]) -> str:
+            return f"id: {event_id}\nevent: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
+
+        async def _event_generator():
+            event_id = 1
+            raw_flag = await run_in_threadpool(redis_store.get_raw, "harness:killswitch:global")
+            ks = service.get_kill_switch()
+            if raw_flag == "1":
+                ks["active"] = True
+            states_dump = {sym: st.model_dump(mode="json") for sym, st in service.all_states().items()}
+            initial_payload = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "states": states_dump,
+                "kill_switch": ks,
+                "ephemeral_ticks": service.ephemeral_tick_count(),
+            }
+            yield _format_sse(event_id, "snapshot", initial_payload)
+            if once:
+                return
+
+            sub_id, queue = service.subscribe_events()
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        evt_type, evt_payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        event_id += 1
+                        yield _format_sse(event_id, evt_type, evt_payload)
+                    except asyncio.TimeoutError:
+                        event_id += 1
+                        yield _format_sse(
+                            event_id,
+                            "heartbeat",
+                            {
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "ephemeral_ticks": service.ephemeral_tick_count(),
+                            },
+                        )
+            finally:
+                service.unsubscribe_events(sub_id)
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     return router

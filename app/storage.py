@@ -80,6 +80,29 @@ class RedisStateStore:
         except Exception:
             return {"raw": raw}
 
+    def set_raw(self, cache_key: str, value: str, *, ttl_seconds: int | None = None) -> bool:
+        if self._client is None:
+            return False
+        try:
+            if ttl_seconds is not None:
+                self._client.set(cache_key, value, ex=ttl_seconds)
+            else:
+                self._client.set(cache_key, value)
+            return True
+        except Exception as exc:
+            logger.warning("Redis set_raw failed for key=%s: %s", cache_key, exc)
+            return False
+
+    def get_raw(self, cache_key: str) -> Optional[str]:
+        if self._client is None:
+            return None
+        try:
+            raw = self._client.get(cache_key)
+            return str(raw) if raw is not None else None
+        except Exception as exc:
+            logger.warning("Redis get_raw failed for key=%s: %s", cache_key, exc)
+            return None
+
     def set_encrypted_json(
         self,
         cache_key: str,

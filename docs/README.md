@@ -79,7 +79,7 @@ flowchart TB
 
 ## 4. Document Index & Single Source of Truth (SSOT) Ownership
 
-File numbers follow topical domain grouping (`01`–`09`). New reviewers should start with this index, review licensing/economics ([`08`](08-historical-data-licensing-and-tco.md)) and ADRs/schema ([`09`](09-database-schema-and-adr.md)) first, then read [`01`](01-market-microstructure-kite-sebi.md) through [`07`](07-operations-runbook.md) in numerical order.
+File numbers follow topical domain grouping (`01`–`10`). New reviewers should start with this index, review licensing/economics ([`08`](08-historical-data-licensing-and-tco.md)) and ADRs/schema ([`09`](09-database-schema-and-adr.md)) first, then read [`01`](01-market-microstructure-kite-sebi.md) through [`07`](07-operations-runbook.md) and [`10`](10-operator-interface-spec.md) in numerical order.
 
 | # | Document | Authoritative Scope (SSOT Owner) |
 |---|---|---|
@@ -92,6 +92,7 @@ File numbers follow topical domain grouping (`01`–`09`). New reviewers should 
 | **07** | [Operations, Testing & Live Deployment Runbook](07-operations-runbook.md) | Lean `< ₹2,000/mo` VPS topology, `06:00`–`15:45 IST` schedule, Dual-View `15s` reconciliation (`3–5s` grace, `> ₹50` halt), 4-lock Mode 4 Canary arming, and hot Redis alerting SLIs |
 | **08** | [Historical Data Comparison, Licensing Compliance & TCO Analysis](08-historical-data-licensing-and-tco.md) | Side-by-side comparison of Kite Connect, TrueData, Global Datafeeds, DhanHQ/Upstox/Breeze, and NSE D&A; Kite ToS compliance; `ap-south-1` VPS/AWS & tax drag TCO |
 | **09** | [Database Schema Specification & Architecture Decision Records](09-database-schema-and-adr.md) | `ADR-001` through `ADR-008`, preservation audit of `storage/postgres/schema.sql`, and PostgreSQL DDL spec (`6` Day-1 + `14` additive MVP tables + `2` Stage 2 tables) |
+| **10** | [Operator Interface & Real-Time Cockpit Specification](10-operator-interface-spec.md) | Phase 1B static React + Vite + TypeScript SPA, TradingView `lightweight-charts v5` multi-pane terminal, `GET /api/v1/stream` SSE, Hold-to-Kill UX, and `ADR-003` safety boundaries |
 
 ---
 

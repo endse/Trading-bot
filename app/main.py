@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
@@ -10,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.schemas import APIAppError, APIError, APIMeta, APIResponse
@@ -26,6 +28,7 @@ from app.storage import PostgresCandleStore, PostgresHarnessStore, RedisStateSto
 from app.time_utils import seconds_until_next_kite_flush
 
 logger = logging.getLogger(__name__)
+FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 LEGACY_EXACT_SUCCESSORS = {
     "/health": "/api/v1/health",
@@ -256,3 +259,25 @@ async def ingest_tick(tick: TickIngest):
         for candle in to_persist:
             await run_in_threadpool(postgres_store.save_candle, candle)
     return {"status": "accepted", "symbol": state.symbol, "ltp": state.ltp}
+
+
+@app.get("/", include_in_schema=False)
+def serve_cockpit_index():
+    index_file = FRONTEND_DIST_DIR / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file, media_type="text/html")
+    return {
+        "service": "Trading-Bot Market Data API",
+        "docs": "/docs",
+        "cockpit_status": "not_built (run npm run build inside frontend/)",
+    }
+
+
+@app.get("/assets/{asset_path:path}", include_in_schema=False)
+def serve_cockpit_asset(asset_path: str):
+    assets_root = (FRONTEND_DIST_DIR / "assets").resolve()
+    target = (assets_root / asset_path).resolve()
+    if not assets_root.is_dir() or not target.is_relative_to(assets_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+    media_type, _ = mimetypes.guess_type(str(target))
+    return FileResponse(target, media_type=media_type or "application/octet-stream")
