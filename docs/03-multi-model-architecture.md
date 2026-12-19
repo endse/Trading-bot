@@ -1,6 +1,6 @@
 # 03 — Multi-Model Architecture & `ModelRouter` (Conditional Future Expansion)
 
-> **Document Suite**: [Documentation Hub](./README.md) · **Related**: [01 — Market Microstructure & SEBI](./01-market-microstructure-kite-sebi.md) · [02 — Forecasting, Strategy-Training & Validation](./02-training-algorithm-prism-qd.md) · [04 — Trading Harness & Simulator](./04-trading-harness-simulator.md) · [05 — Risk Engine & Capital Preservation](./05-risk-engine-capital-preservation.md) · [06 — Codebase Audit & Backlog](./06-codebase-audit-and-roadmap.md) · [08 — Historical Data, Licensing & TCO](./08-historical-data-licensing-and-tco.md) · [09 — Database Schema & ADRs](./09-database-schema-and-adr.md)
+> **Document Suite**: [Documentation Hub](./README.md) · **Related**: [01 — Market Microstructure & SEBI](./01-market-microstructure-kite-sebi.md) · [02 — Forecasting, Strategy-Training & Validation](./02-training-algorithm-prism-qd.md) · [04 — Trading Harness & Simulator](./04-trading-harness-simulator.md) · [05 — Risk Engine & Capital Preservation](./05-risk-engine-capital-preservation.md) · [06 — Codebase Audit & Backlog](./06-codebase-audit-and-roadmap.md) · [08 — Historical Data, Licensing & TCO](./08-historical-data-licensing-and-tco.md) · [09 — Database Schema & ADRs](./09-database-schema-and-adr.md) · [11 — Open-Source NSE Model Research](./11-open-source-nse-model-research.md)
 >
 > **Activation Gate (`ADR-001` / `ADR-008`) — ZERO LLM SPEND IN MVP (`₹0/month`)**: Under the locked **Gated Two-Stage Architecture**, **Stage 1 (OHLCV-First Deterministic MVP)** runs with **zero cloud or local LLM calls (`₹0/month`)**. This document defines the **Stage 2 Conditional Future Expansion** `ModelRouter` specification, activated **only** after the MVP proves positive out-of-sample net expectancy AND active capital satisfies the `<= 0.15%/month` spend cap (`>= ₹15L–₹25L+` active capital; see [08](./08-historical-data-licensing-and-tco.md#43-minimum-viable-capital-mvc--break-even-return-analysis)). All modules under `app/llm/` are deferred until Stage 2.
 
@@ -47,6 +47,18 @@ Every model name evaluated during architecture design (`opus`, `mythos`, `sol`, 
 
 > [!NOTE]
 > **Honest Verification Scope:** Independent third-party P50/P95 latency benchmarks for `jev-1.16.0` (released Dec 16, 2026) and self-hosted `NVIDIA Nemotron 3.5 Decision` on consumer GPUs are not yet published. `Jev` latency figures below cite measured `jev-1.13`/`1.14` production traffic (`OrcaRouter`/`VentureBeat`), while local `8B` NVFP4 single-pass timings (`15–45 ms`) are engineering estimates from standard prefill latencies.
+
+### 2.2 Locked Best-Fit Open-Source Local NSE Model Stack (Stage 2 `₹0/mo` Path)
+
+Before incurring any Stage 2 cloud API spend (`ADR-008`), local open-source models execute at **`₹0/mo` marginal API cost** on the verified development workstation (`i7-13700HX` 16c/24t, `16 GB` RAM, **RTX 4050 6 GB VRAM**):
+
+- **Primary Tier-3b Local ML (`PR-8a`, CPU):** **`LightGBM` + `Microsoft Qlib DoubleEnsemble` (`MIT`)** Meta-Labeler exported to **`ONNX`** (`< 1.5 ms` CPU inference, zero train/serve skew), trained directly on [`OHLCVFeatureEngine`](../app/harness/features.py) features and Cost-Adjusted Triple-Barrier labels (`>= 3.0×` post-April 2026 Zerodha RT fees) inside `CPCV(10, 2)`.
+- **Optional Tier-2-Local Async GPU Augmentations (`PR-8b`, RTX 4050 6 GB, fail-open Redis TTL):**
+  - **`NeoQuasar/Kronos-small`** (`24.7M`, **`MIT`**, `~< 0.4 GB` VRAM est.) / `Kronos-base` (`102.3M`, `~< 1.0 GB` FP16 est.) for async `5m`/`15m` bar-close volatility and return priors — kept **only** if ablation improves OOS net Sharpe under `1.5×` slippage (`DSR >= 0.95`, `PBO < 0.20`).
+  - **Local Indian financial NLP filing veto** (`sapt3009/AI4Invest-Indian-FinBERT` for **personal R&D only** since it inherits `ProsusAI/finbert`'s **`CC-BY-NC-SA-4.0`** non-commercial license; commercial-clean path uses fine-tuned **`ModernBERT` (`Apache-2.0`)** / **`DeBERTa-v3` (`MIT`)**) writing `veto_active=True` strictly on intraday NSE/BSE filing drops and `08:30–09:00 IST` pre-market screening.
+- **Rejected for Direct Execution:** Community pre-trained NSE directional checkpoints on Hugging Face (e.g., `Trade-Intelix/nse-swing-trading-lightgbm` at `37.8%` 3-class accuracy, `29.2%` `BUY` precision) are **rejected** for order generation due to 5-day swing vs `5m–30m` `MIS` horizon mismatch, missing April-2026 Zerodha fee/circuit modeling, undeclared licenses, and `ADR-006` pre-training lookahead bias.
+
+Full catalog, license matrix, NSE corporate-announcement look-ahead trap, and `PR-8a`/`PR-8b` roadmap: [11 — Open-Source NSE Model Research](./11-open-source-nse-model-research.md).
 
 ---
 
@@ -329,6 +341,7 @@ sequenceDiagram
 - Operations Runbook: [07 — Operations Runbook](./07-operations-runbook.md)
 - Historical Data, Licensing & Cost Feasibility: [08 — Historical Data, Licensing & TCO](./08-historical-data-licensing-and-tco.md)
 - Database Schema & ADRs: [09 — Database Schema & ADRs](./09-database-schema-and-adr.md)
+- Open-Source NSE Model Research & Local ML Stack: [11 — Open-Source NSE Model Research](./11-open-source-nse-model-research.md)
 
 ### Verified External Sources (Dec 2026)
 - **Anthropic (`Opus 5.5`, `Fable 5.2`, `Mythos 5.2`, `Haiku 5.5`):** [Claude Opus 5.5 Pricing](https://www.anthropic.com/claude/opus) | [Fable 5.2 & Mythos 5.2](https://www.anthropic.com/claude-fable-and-mythos-5-2) | [Claude Platform Pricing](https://platform.claude.com/docs/en/about-claude/pricing) | [Mythos Restricted Access](https://www.anthropic.com/claude/mythos)

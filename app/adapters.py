@@ -75,6 +75,8 @@ class KiteMarketDataAdapter(MarketDataAdapter):
         reconnect_max_delay: int = 60,
         connect_timeout: int = 30,
         max_queue_size: int = 10000,
+        stale_threshold_seconds: int = 30,
+        clock: Callable[[], datetime] | None = None,
     ):
         super().__init__()
         self.api_key = api_key
@@ -92,10 +94,19 @@ class KiteMarketDataAdapter(MarketDataAdapter):
         self.reconnect_max_tries = reconnect_max_tries
         self.reconnect_max_delay = reconnect_max_delay
         self.connect_timeout = connect_timeout
+        self.stale_threshold_seconds = max(1, int(stale_threshold_seconds))
+        self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(timezone.utc))
         self._tick_handler: Optional[Callable[[Tick], None]] = None
         self._order_update_handler: Optional[Callable[[dict[str, Any]], None]] = None
+        self._status_handler: Optional[Callable[[Dict[str, Any]], None]] = None
         self.tick_queue: Queue[Tick] = Queue(maxsize=max(1, max_queue_size))
         self._last_cum_volume: Dict[Tuple[int, date], int] = {}
+        self.connected: bool = False
+        self.reconnect_attempts: int = 0
+        self.last_tick_utc: Optional[datetime] = None
+        self.last_connect_utc: Optional[datetime] = None
+        self.last_error: Optional[str] = None
+        self.dropped_packets: int = 0
 
         if KiteConnect is not None:
             self.kite = KiteConnect(api_key=api_key, access_token=access_token, root=self.rest_root)
@@ -136,6 +147,50 @@ class KiteMarketDataAdapter(MarketDataAdapter):
     def set_order_update_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
         self._order_update_handler = handler
 
+    def set_status_handler(self, handler: Callable[[Dict[str, Any]], None]) -> None:
+        self._status_handler = handler
+
+    def _emit_status(self) -> None:
+        if self._status_handler is not None:
+            try:
+                self._status_handler(self.health_snapshot())
+            except Exception as exc:
+                logger.warning("Status handler error: %s", exc)
+
+    def health_snapshot(self, now_utc: datetime | None = None) -> Dict[str, Any]:
+        now = ensure_utc(now_utc) if now_utc is not None else ensure_utc(self._clock())
+        tick_age: Optional[float] = None
+        if self.last_tick_utc is not None:
+            tick_age = max(0.0, (now - self.last_tick_utc).total_seconds())
+        if not self.connected:
+            status = "DISCONNECTED"
+        elif tick_age is not None and tick_age > self.stale_threshold_seconds:
+            status = "STALE"
+        else:
+            status = "FRESH"
+        return {
+            "status": status,
+            "connected": self.connected,
+            "reconnect_attempts": self.reconnect_attempts,
+            "last_tick_utc": self.last_tick_utc.isoformat() if self.last_tick_utc else None,
+            "last_connect_utc": self.last_connect_utc.isoformat() if self.last_connect_utc else None,
+            "tick_age_seconds": tick_age,
+            "dropped_packets": self.dropped_packets,
+            "queue_size": self.tick_queue.qsize(),
+            "last_error": self.last_error,
+        }
+
+    def request_reconnect(self) -> bool:
+        if self.ws is None:
+            return False
+        try:
+            self.ws.connect(threaded=True)
+            return True
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.warning("KiteTicker manual reconnect failed: %s", exc)
+            return False
+
     def _resolve_tokens(self, symbols: Iterable[str]) -> List[int]:
         tokens: List[int] = []
         for sym in symbols:
@@ -148,6 +203,11 @@ class KiteMarketDataAdapter(MarketDataAdapter):
         return self._symbol_to_token.get(symbol.strip().upper())
 
     def _on_connect(self, ws, response):
+        self.connected = True
+        self.reconnect_attempts = 0
+        self.last_connect_utc = ensure_utc(self._clock())
+        self.last_error = None
+        self._emit_status()
         if not self.symbol_names:
             return
         tokens = self._resolve_tokens(self.symbol_names)
@@ -163,15 +223,17 @@ class KiteMarketDataAdapter(MarketDataAdapter):
         except Full:
             try:
                 self.tick_queue.get_nowait()
+                self.dropped_packets += 1
             except Empty:
                 pass
             try:
                 self.tick_queue.put_nowait(tick)
             except Full:
-                pass
+                self.dropped_packets += 1
             logger.warning("Tick queue saturated (maxsize=%d); dropped oldest tick", self.tick_queue.maxsize)
 
     def _on_ticks(self, ws, ticks):
+        self.last_tick_utc = ensure_utc(self._clock())
         for raw_tick in ticks:
             normalized = self.normalize_tick(raw_tick)
             self._enqueue_tick(normalized)
@@ -192,12 +254,19 @@ class KiteMarketDataAdapter(MarketDataAdapter):
             self._order_update_handler(data)
 
     def _on_reconnect(self, ws, attempts_count):
+        self.connected = False
+        self.reconnect_attempts = max(self.reconnect_attempts + 1, _safe_int(attempts_count, 0))
+        self._emit_status()
         logger.warning("KiteTicker reconnecting (attempt=%s)", attempts_count)
 
     def _on_close(self, ws, code, reason):
+        self.connected = False
+        self._emit_status()
         logger.warning("KiteTicker connection closed (code=%s, reason=%s)", code, reason)
 
     def _on_error(self, ws, code, reason):
+        self.last_error = f"{code}: {reason}"
+        self._emit_status()
         logger.error("KiteTicker connection error (code=%s, reason=%s)", code, reason)
 
     def subscribe(self, symbols: Iterable[str]):
@@ -317,6 +386,50 @@ class KiteMarketDataAdapter(MarketDataAdapter):
 
     def stream_ticks(self):
         return self.drain_ticks()
+
+
+class KiteFeedWatchdog:
+    """Monitors KiteMarketDataAdapter health, triggers reconnects, and halts on exhausted retries."""
+
+    def __init__(
+        self,
+        adapter: KiteMarketDataAdapter,
+        *,
+        kill_switch: Any = None,
+        stale_threshold_seconds: int = 30,
+        max_reconnect_failures: int = 10,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.adapter = adapter
+        self.kill_switch = kill_switch
+        self.stale_threshold_seconds = max(1, int(stale_threshold_seconds))
+        self.max_reconnect_failures = max(1, int(max_reconnect_failures))
+        self._clock: Callable[[], datetime] = clock or adapter._clock
+
+    def check_health(self, now_utc: datetime | None = None, *, trigger_reconnect: bool = True) -> Dict[str, Any]:
+        now = ensure_utc(now_utc) if now_utc is not None else ensure_utc(self._clock())
+        snap = self.adapter.health_snapshot(now_utc=now)
+        tick_age = snap.get("tick_age_seconds")
+        status = snap["status"]
+        if snap["connected"] and tick_age is not None and tick_age > self.stale_threshold_seconds:
+            status = "STALE"
+            snap["status"] = "STALE"
+
+        action = "NONE"
+        if not self.adapter.connected and self.adapter.reconnect_attempts >= self.max_reconnect_failures:
+            action = "RECONNECT_EXHAUSTED_HALT"
+            if self.kill_switch is not None:
+                self.kill_switch.activate(
+                    f"KiteTicker reconnect attempts exhausted ({self.adapter.reconnect_attempts})",
+                    triggered_by="feed_watchdog",
+                    ts=now,
+                )
+        elif status in {"STALE", "DISCONNECTED"} and trigger_reconnect:
+            self.adapter.request_reconnect()
+            action = "RECONNECT_REQUESTED"
+
+        snap["watchdog_action"] = action
+        return snap
 
 
 class MockZerodhaAdapter(MarketDataAdapter):
