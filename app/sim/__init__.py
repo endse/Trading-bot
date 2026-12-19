@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from app.sim.costs import (
     CostModel,
     DEFAULT_DP_CHARGE_FEMALE,
@@ -6,6 +8,17 @@ from app.sim.costs import (
     RoundTripCostEstimate,
     ZerodhaNSECostModel,
 )
+
+if TYPE_CHECKING:
+    from app.sim.broker_sim import ExecutionBroker, LatencyProfile, PendingActionQueue, SimulatedBroker
+
+
+def __getattr__(name: str):
+    if name in {"ExecutionBroker", "LatencyProfile", "PendingActionQueue", "SimulatedBroker"}:
+        from app.sim import broker_sim
+
+        return getattr(broker_sim, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from app.sim.session_fsm import (
     CAS_PILOT_END,
     CAS_PILOT_START,
@@ -31,14 +44,18 @@ __all__ = [
     "CostModel",
     "DEFAULT_DP_CHARGE_FEMALE",
     "DEFAULT_DP_CHARGE_MALE",
+    "ExecutionBroker",
     "INDEX_OPTION_TICK_SIZE",
+    "LatencyProfile",
     "MarketHoliday",
     "NSE_EQUITY_TICK_TIERS",
+    "PendingActionQueue",
     "RMS_AUTO_SQUAREOFF_CHARGE",
     "RoundTripCostEstimate",
     "SessionFSM",
     "SessionPhase",
     "SessionState",
+    "SimulatedBroker",
     "ZerodhaNSECostModel",
     "is_valid_tick_price",
     "mwcb_halt_duration_minutes",
