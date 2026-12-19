@@ -116,7 +116,9 @@ class ShadowSessionRunner:
         # ADR-003 EOD raw-tick purge once per IST trading date upon entering CLOSED_POST (>= 15:45 IST)
         purged_ticks = 0
         ist_day = now.astimezone(IST).date()
-        if session.phase == "CLOSED_POST" and self._last_purged_date != ist_day:
+        if session.phase == "CLOSED_POST" and (
+            self._last_purged_date != ist_day or self.market_data_service.ephemeral_tick_count() > 0
+        ):
             purged_ticks = self.live_feed.purge_session_buffer()
             self._last_purged_date = ist_day
 
