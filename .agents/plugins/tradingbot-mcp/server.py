@@ -129,7 +129,7 @@ def _tool_pg_readonly_query(args: dict[str, Any]) -> dict[str, Any]:
         conn.rollback()
 
     truncated = len(fetched) > limit
-    rows = [dict(zip(columns, row)) for row in fetched[:limit]]
+    rows = [dict(zip(columns, row, strict=False)) for row in fetched[:limit]]
     return {"columns": columns, "row_count": len(rows), "truncated": truncated, "rows": rows}
 
 
