@@ -1,4 +1,5 @@
 from app.harness.clock import Clock, SimClock, WallClock
+from app.harness.features import FeatureEngine, OHLCVFeatureEngine
 from app.harness.feeds import DataFeed, InMemoryEventFeed, KiteLiveFeed, PostgresBarFeed
 from app.harness.genome import (
     ASTNode,
@@ -51,6 +52,7 @@ __all__ = [
     "DecimalMarketState",
     "EquitySnapshot",
     "ExecutionParams",
+    "FeatureEngine",
     "FeatureSnapshot",
     "FeedHealth",
     "FillEvent",
@@ -59,6 +61,7 @@ __all__ = [
     "MAX_AST_DEPTH",
     "MarketEvent",
     "NicheTarget",
+    "OHLCVFeatureEngine",
     "OrderIntent",
     "OrderUpdate",
     "Policy",

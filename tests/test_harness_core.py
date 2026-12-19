@@ -204,3 +204,40 @@ def test_in_memory_postgres_and_kite_live_feeds():
     purged = live_feed.purge_session_buffer()
     assert purged == 2
     assert svc.ephemeral_tick_count() == 0
+
+
+def test_ohlcv_feature_engine_ist_vwap_rollover_and_circuit_spread():
+    from app.harness.features import OHLCVFeatureEngine
+    from app.models import Tick
+
+    eng = OHLCVFeatureEngine(primary_timeframe="5m")
+    # Day 1 IST session: 2026-12-21 09:15 IST == 03:45 UTC
+    t1 = datetime(2026, 12, 21, 3, 45, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 21, 3, 50, tzinfo=timezone.utc)
+    t_next_day = datetime(2026, 12, 22, 3, 45, tzinfo=timezone.utc)
+
+    b1 = DecimalCandle("RELIANCE", 738561, "5m", t1, Decimal("1300"), Decimal("1310"), Decimal("1295"), Decimal("1305"), 1000)
+    b2 = DecimalCandle("RELIANCE", 738561, "5m", t2, Decimal("1305"), Decimal("1320"), Decimal("1302"), Decimal("1318"), 2000)
+    snap1 = eng.update(MarketEvent(kind="BAR_CLOSE", ts=t1, symbol="RELIANCE", payload=b1))
+    assert snap1 is not None
+    assert snap1.feature_schema == "v1_ohlcv"
+    assert snap1.obi_1 is None and snap1.ofi_delta is None and snap1.micro_price is None
+    assert snap1.tick_size == Decimal("0.10")
+    assert snap1.atr_14["5m"] == Decimal("15.0000")
+
+    snap2 = eng.update(MarketEvent(kind="BAR_CLOSE", ts=t2, symbol="RELIANCE", payload=b2))
+    assert snap2 is not None
+    assert snap2.rsi_norm == 1.0  # pure up move
+    assert snap2.rel_vol == pytest.approx(2.0)
+
+    # Lower circuit lock tick (bid=0.0) must report spread_bps == 0 (never 200% spread)
+    lc_tick = Tick(symbol="RELIANCE", instrument_token=738561, ltp=1200.0, volume=3000, volume_delta=100, bid=0.0, ask=1200.0, timestamp=t2)
+    snap_lc = eng.update(MarketEvent(kind="TICK", ts=t2, symbol="RELIANCE", payload=lc_tick))
+    assert snap_lc is not None
+    assert snap_lc.spread_bps == Decimal("0")
+
+    # Next IST day resets intraday VWAP cleanly
+    b_day2 = DecimalCandle("RELIANCE", 738561, "5m", t_next_day, Decimal("1400"), Decimal("1403"), Decimal("1397"), Decimal("1400"), 1000)
+    snap_day2 = eng.update(MarketEvent(kind="BAR_CLOSE", ts=t_next_day, symbol="RELIANCE", payload=b_day2))
+    assert snap_day2 is not None
+    assert snap_day2.vwap_intraday == Decimal("1400.0000")
