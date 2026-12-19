@@ -10,7 +10,10 @@ from app.harness.baselines import (
 from app.harness.clock import Clock, SimClock, WallClock
 from app.harness.features import FeatureEngine, OHLCVFeatureEngine
 from app.harness.feeds import DataFeed, InMemoryEventFeed, KiteLiveFeed, PostgresBarFeed
-from app.harness.runner import HarnessRunner, RunConfig, RunSummary
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.harness.runner import HarnessRunner, RunConfig, RunSummary
 from app.harness.genome import (
     ASTNode,
     CompiledPolicy,
@@ -105,3 +108,11 @@ __all__ = [
     "default_mvp_baseline_genomes",
     "evaluate_ast",
 ]
+
+
+def __getattr__(name: str):
+    if name in {"HarnessRunner", "RunConfig", "RunSummary"}:
+        from app.harness import runner as _runner
+
+        return getattr(_runner, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
