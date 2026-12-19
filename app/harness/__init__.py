@@ -1,4 +1,17 @@
 from app.harness.clock import Clock, SimClock, WallClock
+from app.harness.feeds import DataFeed, InMemoryEventFeed, KiteLiveFeed, PostgresBarFeed
+from app.harness.genome import (
+    ASTNode,
+    CompiledPolicy,
+    ExecutionParams,
+    MAX_AST_DEPTH,
+    NicheTarget,
+    Policy,
+    RegimeFilter,
+    SoftRiskParams,
+    StrategyGenome,
+    evaluate_ast,
+)
 from app.harness.events import (
     ApprovedOrder,
     BrokerAccountSnapshot,
@@ -26,22 +39,33 @@ from app.harness.events import (
 )
 
 __all__ = [
+    "ASTNode",
     "ApprovedOrder",
     "BrokerAccountSnapshot",
     "BrokerAck",
     "CircuitUpdate",
     "Clock",
+    "CompiledPolicy",
+    "DataFeed",
     "DecimalCandle",
     "DecimalMarketState",
     "EquitySnapshot",
+    "ExecutionParams",
     "FeatureSnapshot",
     "FeedHealth",
     "FillEvent",
+    "InMemoryEventFeed",
+    "KiteLiveFeed",
+    "MAX_AST_DEPTH",
     "MarketEvent",
+    "NicheTarget",
     "OrderIntent",
     "OrderUpdate",
+    "Policy",
     "PortfolioView",
     "PositionState",
+    "PostgresBarFeed",
+    "RegimeFilter",
     "RegimeSnapshot",
     "RegimeState",
     "RiskAction",
@@ -51,5 +75,8 @@ __all__ = [
     "SessionPhase",
     "SessionState",
     "SimClock",
+    "SoftRiskParams",
+    "StrategyGenome",
     "WallClock",
+    "evaluate_ast",
 ]
