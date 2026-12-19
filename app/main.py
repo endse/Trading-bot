@@ -24,7 +24,7 @@ from app.config import settings
 from app.kite_auth import KiteAuthClient, KiteAuthError, public_session_summary
 from app.models import TickIngest
 from app.risk.kill_switch import KillSwitchController
-from app.routes import HarnessManager, build_harness_router, build_risk_router
+from app.routes import HarnessManager, LiveGateManager, build_harness_router, build_live_router, build_risk_router
 from app.service import MarketDataService
 from app.state_manager import MarketStateManager
 from app.storage import PostgresCandleStore, PostgresHarnessStore, RedisStateStore
@@ -54,6 +54,11 @@ market_data_service = MarketDataService(
 rate_limiter = SlidingWindowRateLimiter(lambda: settings.api_rate_limit_per_sec)
 write_guard = make_auth_and_rate_limit_dep(lambda: settings, rate_limiter)
 kill_switch_controller = KillSwitchController(redis_store=redis_store, fail_closed_on_redis_error=False)
+live_gate_manager = LiveGateManager(
+    settings_getter=lambda: settings,
+    redis_store=redis_store,
+    kill_switch=kill_switch_controller,
+)
 harness_manager = HarnessManager(
     settings_getter=lambda: settings,
     harness_store=harness_store,
@@ -201,8 +206,12 @@ app.include_router(
     prefix="/api/v1",
 )
 app.include_router(
-    build_harness_router(manager=harness_manager, write_guard=write_guard),
+    build_harness_router(manager=harness_manager, write_guard=write_guard, live_gate=live_gate_manager),
     prefix="/api/v1/harness",
+)
+app.include_router(
+    build_live_router(manager=live_gate_manager, write_guard=write_guard),
+    prefix="/api/v1/live",
 )
 app.include_router(
     build_risk_router(
