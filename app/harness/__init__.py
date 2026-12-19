@@ -13,6 +13,7 @@ from app.harness.genome import (
     StrategyGenome,
     evaluate_ast,
 )
+from app.harness.ledger import PortfolioLedger
 from app.harness.events import (
     ApprovedOrder,
     BrokerAccountSnapshot,
@@ -65,6 +66,7 @@ __all__ = [
     "OrderIntent",
     "OrderUpdate",
     "Policy",
+    "PortfolioLedger",
     "PortfolioView",
     "PositionState",
     "PostgresBarFeed",

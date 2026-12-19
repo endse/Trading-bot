@@ -241,3 +241,103 @@ def test_ohlcv_feature_engine_ist_vwap_rollover_and_circuit_spread():
     snap_day2 = eng.update(MarketEvent(kind="BAR_CLOSE", ts=t_next_day, symbol="RELIANCE", payload=b_day2))
     assert snap_day2 is not None
     assert snap_day2.vwap_intraday == Decimal("1400.0000")
+
+
+def test_portfolio_ledger_rs500_reserve_floor_and_same_day_cnc_refund():
+    from uuid import uuid4
+
+    from app.harness.events import FillEvent
+    from app.harness.ledger import PortfolioLedger
+    from app.sim.costs import ZerodhaNSECostModel
+
+    run_id, port_id, genome_id = uuid4(), uuid4(), uuid4()
+    ts = datetime(2026, 12, 21, 4, 0, tzinfo=timezone.utc)
+
+    # 1. Exact Rs 500 account balance CANNOT trade into the Rs 500 reserve floor
+    floor_ledger = PortfolioLedger(
+        run_id=run_id,
+        portfolio_id=port_id,
+        genome_id=genome_id,
+        bot_id="floor-bot",
+        initial_cash=Decimal("500.00"),
+        min_cash_reserve_inr=Decimal("500.00"),
+    )
+    assert floor_ledger.spendable_cash == Decimal("0.00")
+    assert floor_ledger.reserve_for_order(uuid4(), Decimal("1.00")) is False
+    assert floor_ledger.reserve_for_order(uuid4(), Decimal("250.00")) is False
+    assert floor_ledger.mark_to_market({}, ts).equity == Decimal("500.00")
+
+    # 2. Above Rs 500 reserve: partial fill adjustment + cancel release conservation
+    cm = ZerodhaNSECostModel(rounding_mode="exact")
+    ledger = PortfolioLedger(
+        run_id=run_id,
+        portfolio_id=port_id,
+        genome_id=genome_id,
+        bot_id="main-bot",
+        initial_cash=Decimal("101000.00"),
+        min_cash_reserve_inr=Decimal("500.00"),
+        cost_model=cm,
+    )
+    # Cannot reserve Rs 100,600 (would leave only Rs 400 < Rs 500 reserve)
+    assert ledger.reserve_for_order(uuid4(), Decimal("100600.00")) is False
+
+    # Same-day CNC buy (40 @ Rs 2500 = Rs 1,00,000) then partial/full sell on same IST day
+    buy_ord = uuid4()
+    buy_fees = cm.estimate_leg("RELIANCE", "CNC", "BUY", 40, Decimal("2500"))
+    needed = Decimal("100000.00") + buy_fees["total"]
+    assert ledger.reserve_for_order(buy_ord, needed) is True
+
+    partial_buy = FillEvent(
+        fill_id=uuid4(), order_id=buy_ord, broker_order_id="B1", broker_trade_id="T1",
+        run_id=run_id, portfolio_id=port_id, genome_id=genome_id, bot_id="main-bot",
+        symbol="RELIANCE", product="CNC", side="BUY", qty=20,
+        fill_price=Decimal("2500"), ref_mid_price=Decimal("2500"), slippage_bps=Decimal("0"),
+        fees_breakdown={k: v / Decimal("2") for k, v in buy_fees.items()},
+        total_fee=buy_fees["total"] / Decimal("2"),
+        ts=ts,
+    )
+    assert ledger.apply_fill(partial_buy) is None
+    # Duplicate exchange trade ID must be ignored idempotently
+    assert ledger.apply_fill(partial_buy) is None
+    assert ledger.reserved_cash > Decimal("0.00")
+
+    rem_buy = FillEvent(
+        fill_id=uuid4(), order_id=buy_ord, broker_order_id="B1", broker_trade_id="T2",
+        run_id=run_id, portfolio_id=port_id, genome_id=genome_id, bot_id="main-bot",
+        symbol="RELIANCE", product="CNC", side="BUY", qty=20,
+        fill_price=Decimal("2500"), ref_mid_price=Decimal("2500"), slippage_bps=Decimal("0"),
+        fees_breakdown={k: v / Decimal("2") for k, v in buy_fees.items()},
+        total_fee=buy_fees["total"] / Decimal("2"),
+        ts=ts + timedelta(seconds=1),
+    )
+    ledger.apply_fill(rem_buy)
+    assert ledger.reserved_cash == Decimal("0.00")
+
+    # Oversell (net-short flip) must raise ValueError
+    bad_sell = FillEvent(
+        fill_id=uuid4(), order_id=uuid4(), broker_order_id="S-BAD", broker_trade_id="T-BAD",
+        run_id=run_id, portfolio_id=port_id, genome_id=genome_id, bot_id="main-bot",
+        symbol="RELIANCE", product="CNC", side="SELL", qty=41,
+        fill_price=Decimal("2510"), ref_mid_price=Decimal("2510"), slippage_bps=Decimal("0"),
+        fees_breakdown={}, total_fee=Decimal("0"), ts=ts + timedelta(minutes=5),
+    )
+    with pytest.raises(ValueError, match="Net-short flip blocked"):
+        ledger.apply_fill(bad_sell)
+
+    # Full same-day CNC sell triggers Rs 112.00 statutory tax credit refund
+    sell_fees = cm.estimate_leg("RELIANCE", "CNC", "SELL", 40, Decimal("2500"), is_same_day_cnc=True)
+    sell_fill = FillEvent(
+        fill_id=uuid4(), order_id=uuid4(), broker_order_id="S1", broker_trade_id="T3",
+        run_id=run_id, portfolio_id=port_id, genome_id=genome_id, bot_id="main-bot",
+        symbol="RELIANCE", product="CNC", side="SELL", qty=40,
+        fill_price=Decimal("2500"), ref_mid_price=Decimal("2500"), slippage_bps=Decimal("0"),
+        fees_breakdown=sell_fees, total_fee=sell_fees["total"], ts=ts + timedelta(minutes=10),
+    )
+    rt = ledger.apply_fill(sell_fill)
+    assert rt is not None
+    assert rt.tax_bucket == "SPECULATIVE_INTRADAY"
+    assert rt.gross_pnl == Decimal("0.00")
+    # Net cash = initial - total same-day CNC costs (0 brok + 25 STT + 6.14 exch + 0.20 SEBI + 3 stamp + 1.14 GST = 35.48)
+    expected_cost = cm.estimate_roundtrip("RELIANCE", "CNC", 40, Decimal("2500"), is_same_day_cnc=True).total_explicit_cost
+    assert abs(rt.total_cost - expected_cost) <= Decimal("0.02")
+    assert ledger.positions == {}
