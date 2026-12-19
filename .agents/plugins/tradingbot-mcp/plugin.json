@@ -1,0 +1,4 @@
+{
+  "name": "tradingbot-mcp",
+  "description": "Project-scoped read-only Postgres, Redis (Kite-redacted), NSE SessionFSM, and health diagnostics for Trading-Bot."
+}
