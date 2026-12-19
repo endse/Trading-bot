@@ -75,6 +75,7 @@ export function WatchlistPanel({
               const isSelected = sym === selectedSymbol;
               const status = st?.market_data_status || "DISCONNECTED";
               const isStale = status !== "FRESH";
+              const spreadBps = st && st.ltp > 0 ? ((st.spread / st.ltp) * 10000).toFixed(1) : null;
               return (
                 <tr
                   key={sym}
@@ -108,7 +109,16 @@ export function WatchlistPanel({
                     </div>
                   </td>
                   <td className="r num">{st ? st.ltp.toFixed(2) : "—"}</td>
-                  <td className="r num">{st ? st.spread.toFixed(2) : "—"}</td>
+                  <td className="r num">
+                    {st ? (
+                      <div className="spread-cell">
+                        <span>{st.spread.toFixed(2)}</span>
+                        {spreadBps && <span className="spread-bps">{spreadBps} bps</span>}
+                      </div>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                   <td className="r num">{st ? st.volume_delta.toLocaleString("en-IN") : "—"}</td>
                 </tr>
               );

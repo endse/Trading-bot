@@ -16,6 +16,12 @@ export interface ApiEnvelope<T> {
   } | null;
 }
 
+export interface KiteSessionStatus {
+  connected: boolean;
+  user_id: string | null;
+  mode: string | null;
+}
+
 export interface HealthData {
   status: string;
   timestamp: string;
@@ -23,6 +29,7 @@ export interface HealthData {
   redis: boolean;
   postgres: boolean;
   pool_stats: Record<string, unknown>;
+  kite_session?: KiteSessionStatus;
 }
 
 export interface MarketStateItem {

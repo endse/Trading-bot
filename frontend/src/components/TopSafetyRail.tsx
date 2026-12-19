@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Clock, KeyRound, OctagonAlert, Radio, RotateCcw } from "lucide-react";
-import type { KillSwitchState } from "../api";
+import { AlertTriangle, CheckCircle2, Clock, KeyRound, OctagonAlert, Radio, RotateCcw, X } from "lucide-react";
+import type { KillSwitchState, KiteSessionStatus } from "../api";
 
 interface TopSafetyRailProps {
   sseStatus: "connecting" | "live" | "disconnected";
   killSwitch: KillSwitchState;
   lastEventTs: string | null;
+  kiteSession: KiteSessionStatus | null;
+  oauthNotice: { kind: "connected" | "error"; message: string } | null;
+  onDismissOauthNotice: () => void;
   onActivateKillSwitch: () => Promise<void>;
   onResetKillSwitch: () => Promise<void>;
 }
@@ -46,6 +49,9 @@ export function TopSafetyRail({
   sseStatus,
   killSwitch,
   lastEventTs,
+  kiteSession,
+  oauthNotice,
+  onDismissOauthNotice,
   onActivateKillSwitch,
   onResetKillSwitch,
 }: TopSafetyRailProps) {
@@ -143,9 +149,17 @@ export function TopSafetyRail({
         </div>
 
         <div className="rail-actions">
-          <a className="btn" href="/api/v1/auth/login" title="Start Daily Kite OAuth Session">
+          <a
+            className={kiteSession?.connected ? "btn pill-live" : "btn"}
+            href="/api/v1/auth/login"
+            title={
+              kiteSession?.connected
+                ? `Connected (${kiteSession.mode || "live"}) — click to re-authenticate Kite session`
+                : "Start Daily Kite OAuth Session"
+            }
+          >
             <KeyRound size={14} />
-            Kite OAuth Login
+            {kiteSession?.connected ? `Kite: ${kiteSession.user_id || "CONNECTED"}` : "Kite OAuth Login"}
           </a>
 
           {!killSwitch.active ? (
@@ -200,6 +214,35 @@ export function TopSafetyRail({
             <AlertTriangle size={15} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
             DATA FEED / SSE DISCONNECTED — ASSUME BLIND RISK UNTIL HEARTBEAT RECOVERS
           </span>
+        </div>
+      )}
+
+      {oauthNotice && (
+        <div
+          className={`hazard-banner ${oauthNotice.kind === "error" ? "hazard-banner-danger" : "pill-live"}`}
+          role={oauthNotice.kind === "error" ? "alert" : "status"}
+          style={
+            oauthNotice.kind === "connected"
+              ? { background: "rgba(16, 185, 129, 0.12)", borderBottom: "1px solid rgba(16, 185, 129, 0.35)" }
+              : undefined
+          }
+        >
+          <span>
+            {oauthNotice.kind === "connected" ? (
+              <CheckCircle2 size={15} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+            ) : (
+              <AlertTriangle size={15} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+            )}
+            {oauthNotice.message}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onDismissOauthNotice}
+            aria-label="Dismiss Kite OAuth notice"
+          >
+            <X size={13} />
+          </button>
         </div>
       )}
     </>

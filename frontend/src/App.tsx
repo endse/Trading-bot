@@ -43,8 +43,30 @@ export default function App() {
   const [candles, setCandles] = useState<CandleItem[]>([]);
   const [candlesLoading, setCandlesLoading] = useState<boolean>(false);
   const [candlesError, setCandlesError] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<{ kind: "connected" | "error"; message: string } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const kiteAuth = params.get("kite_auth");
+    if (kiteAuth === "connected") {
+      const uid = params.get("user_id") || "";
+      setOauthNotice({
+        kind: "connected",
+        message: uid ? `Kite session connected (${uid})` : "Kite session connected",
+      });
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if (kiteAuth === "error") {
+      const reason = params.get("reason") || "unknown";
+      setOauthNotice({
+        kind: "error",
+        message: `Kite OAuth failed (${reason}) — please retry Kite OAuth Login.`,
+      });
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
 
   const chartFilterRef = useRef({ selectedSymbol, timeframe, includeForming, priceBasis });
+  const candleLoadSeqRef = useRef<number>(0);
   useEffect(() => {
     chartFilterRef.current = { selectedSymbol, timeframe, includeForming, priceBasis };
   }, [selectedSymbol, timeframe, includeForming, priceBasis]);
@@ -72,6 +94,8 @@ export default function App() {
   }, []);
 
   const loadCandles = useCallback(async () => {
+    const seq = ++candleLoadSeqRef.current;
+    setCandles([]);
     setCandlesLoading(true);
     setCandlesError(null);
     try {
@@ -81,11 +105,17 @@ export default function App() {
         includeForming,
         priceBasis,
       });
-      setCandles(rows);
+      if (candleLoadSeqRef.current === seq) {
+        setCandles(rows);
+      }
     } catch (err) {
-      setCandlesError(err instanceof Error ? err.message : "Failed loading candles");
+      if (candleLoadSeqRef.current === seq) {
+        setCandlesError(err instanceof Error ? err.message : "Failed loading candles");
+      }
     } finally {
-      setCandlesLoading(false);
+      if (candleLoadSeqRef.current === seq) {
+        setCandlesLoading(false);
+      }
     }
   }, [selectedSymbol, timeframe, includeForming, priceBasis]);
 
@@ -178,6 +208,9 @@ export default function App() {
         sseStatus={sseStatus}
         killSwitch={killSwitch}
         lastEventTs={lastEventTs}
+        kiteSession={health?.kite_session ?? null}
+        oauthNotice={oauthNotice}
+        onDismissOauthNotice={() => setOauthNotice(null)}
         onActivateKillSwitch={handleActivateKillSwitch}
         onResetKillSwitch={handleResetKillSwitch}
       />
