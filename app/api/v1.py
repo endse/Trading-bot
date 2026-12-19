@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional
+from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -46,12 +47,46 @@ def build_v1_router(
             return harness_store.healthcheck()
         return candle_store.healthcheck()
 
+    def _prefers_html(request: Request) -> bool:
+        return (
+            "text/html" in request.headers.get("accept", "").lower()
+            and request.query_params.get("format") != "json"
+        )
+
+    def _resolve_kite_session_status(request: Request, current: Settings) -> Dict[str, Any]:
+        cached = getattr(request.app.state, "kite_session", None)
+        if isinstance(cached, dict) and cached.get("status") == "session_created":
+            return {
+                "connected": True,
+                "user_id": cached.get("user_id"),
+                "mode": cached.get("mode"),
+            }
+        try:
+            stored = redis_store.get_encrypted_json(
+                "kite:session:active",
+                enc_key=current.kite_session_enc_key,
+            )
+            if isinstance(stored, dict) and stored.get("access_token"):
+                return {
+                    "connected": True,
+                    "user_id": stored.get("user_id"),
+                    "mode": stored.get("mode"),
+                }
+        except Exception:
+            pass
+        return {
+            "connected": False,
+            "user_id": None,
+            "mode": None,
+        }
+
     @router.get("/health", response_model=APIResponse[Dict[str, Any]])
     async def v1_health(request: Request):
         current = settings_getter()
         redis_ok = await run_in_threadpool(redis_store.ping)
         pg_ok = await run_in_threadpool(_check_pg)
         pool = harness_store.pool_stats()
+        kite_session = await run_in_threadpool(_resolve_kite_session_status, request, current)
         return APIResponse(
             success=True,
             data={
@@ -61,6 +96,7 @@ def build_v1_router(
                 "redis": redis_ok,
                 "postgres": pg_ok,
                 "pool_stats": pool,
+                "kite_session": kite_session,
             },
             meta=_meta(request),
             error=None,
@@ -80,7 +116,17 @@ def build_v1_router(
         return RedirectResponse(auth.login_url(), status_code=307)
 
     @router.get("/auth/callback", response_model=APIResponse[Dict[str, Any]])
-    async def v1_auth_callback(request: Request, request_token: str = Query(..., min_length=1)):
+    async def v1_auth_callback(
+        request: Request,
+        request_token: Optional[str] = Query(default=None),
+        status: Optional[str] = Query(default=None),
+    ):
+        del status
+        if not request_token or not request_token.strip():
+            if _prefers_html(request):
+                return RedirectResponse("/?kite_auth=error&reason=missing_request_token", status_code=303)
+            raise APIAppError(status_code=422, code="MISSING_REQUEST_TOKEN", message="Missing request_token")
+
         current = settings_getter()
         auth = KiteAuthClient(
             api_key=current.kite_api_key,
@@ -89,8 +135,10 @@ def build_v1_router(
             allow_mock_auth=current.allow_mock_auth,
         )
         try:
-            session_payload = await run_in_threadpool(auth.exchange_request_token, request_token)
+            session_payload = await run_in_threadpool(auth.exchange_request_token, request_token.strip())
         except KiteAuthError as exc:
+            if _prefers_html(request):
+                return RedirectResponse("/?kite_auth=error&reason=exchange_failed", status_code=303)
             raise APIAppError(status_code=502, code="KITE_AUTH_FAILED", message=str(exc)) from exc
 
         ttl = seconds_until_next_kite_flush()
@@ -101,10 +149,14 @@ def build_v1_router(
             enc_key=current.kite_session_enc_key,
             ttl_seconds=ttl,
         )
-        request.app.state.kite_session = public_session_summary(session_payload, persisted=persisted)
+        summary = public_session_summary(session_payload, persisted=persisted)
+        request.app.state.kite_session = summary
+        if _prefers_html(request):
+            user_id = quote_plus(str(summary.get("user_id") or ""))
+            return RedirectResponse(f"/?kite_auth=connected&user_id={user_id}", status_code=303)
         return APIResponse(
             success=True,
-            data=public_session_summary(session_payload, persisted=persisted),
+            data=summary,
             meta=_meta(request),
             error=None,
         )
@@ -185,11 +237,34 @@ def build_v1_router(
             include_forming=include_forming,
             price_basis=price_basis,
         )
+        pg_candles: List[Any] = []
+        if not mem_candles or harness_store._pool is not None:
+            try:
+                pg_limit = limit if not mem_candles else max(limit, 500)
+                pg_candles, pg_next_cursor, pg_has_more = await run_in_threadpool(
+                    harness_store.query_candles,
+                    symbol=symbol.upper(),
+                    timeframe=timeframe,
+                    start=start_dt,
+                    end=end_dt,
+                    limit=pg_limit,
+                    cursor=cursor_dt if not mem_candles else None,
+                    price_basis=price_basis,
+                )
+            except Exception:
+                pg_candles, pg_next_cursor, pg_has_more = [], None, False
+        else:
+            pg_next_cursor, pg_has_more = None, False
+
         if mem_candles:
+            merged_by_ts: Dict[datetime, Any] = {ensure_utc(c.ts): c for c in pg_candles}
+            for c in mem_candles:
+                merged_by_ts[ensure_utc(c.ts)] = c
+            merged = [merged_by_ts[ts] for ts in sorted(merged_by_ts.keys())]
             if cursor_dt is not None:
-                mem_candles = [c for c in mem_candles if c.ts > cursor_dt]
-            has_more = len(mem_candles) > limit
-            page = mem_candles[:limit]
+                merged = [c for c in merged if ensure_utc(c.ts) > cursor_dt]
+            has_more = len(merged) > limit
+            page = merged[:limit]
             next_cursor = page[-1].ts.isoformat().replace("+00:00", "Z") if has_more and page else None
             return APIResponse(
                 success=True,
@@ -198,25 +273,10 @@ def build_v1_router(
                 error=None,
             )
 
-        # Fallback read-through from Postgres when in-memory buffer has no bars
-        try:
-            pg_candles, next_cursor, has_more = await run_in_threadpool(
-                harness_store.query_candles,
-                symbol=symbol.upper(),
-                timeframe=timeframe,
-                start=start_dt,
-                end=end_dt,
-                limit=limit,
-                cursor=cursor_dt,
-                price_basis=price_basis,
-            )
-        except Exception:
-            pg_candles, next_cursor, has_more = [], None, False
-
         return APIResponse(
             success=True,
             data=[c.model_dump(mode="json") for c in pg_candles],
-            meta=_meta(request, next_cursor=next_cursor, has_more=has_more),
+            meta=_meta(request, next_cursor=pg_next_cursor, has_more=pg_has_more),
             error=None,
         )
 

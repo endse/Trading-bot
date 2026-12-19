@@ -70,7 +70,6 @@ class KiteAuthClient:
         params = {
             "api_key": self.api_key,
             "v": 3,
-            "redirect_uri": self.redirect_url,
         }
         return "https://kite.zerodha.com/connect/login?" + urlencode(params)
 

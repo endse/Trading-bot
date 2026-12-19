@@ -350,9 +350,8 @@ def test_kite_auth_url_security_and_fernet_encryption():
         allow_mock_auth=True,
     )
     login_url = auth.login_url()
-    assert "kite.zerodha.com/connect/login" in login_url
-    assert "api_key=demo_key" in login_url
-    assert "redirect_uri=https%3A%2F%2Fexample.com%2Fcallback" in login_url
+    assert login_url == "https://kite.zerodha.com/connect/login?api_key=demo_key&v=3"
+    assert "redirect_uri=" not in login_url
 
     session = auth.build_session_payload(request_token="abc123", access_token="tok-1", refresh_token="ref-2", user_id="ZY1234")
     assert session["request_token"] == "abc123"

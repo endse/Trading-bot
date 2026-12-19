@@ -245,3 +245,60 @@ def test_legacy_error_responses_preserve_deprecation_headers(isolated_api_client
     assert cb_err.headers.get("Deprecation") == "true"
     assert "/api/v1/auth/callback" in cb_err.headers.get("Link", "")
 
+
+def test_kite_oauth_login_url_matches_sdk_and_browser_callback_flow(isolated_api_client, monkeypatch):
+    """Regression guard for Kite Connect v3 login URL & browser callback redirect handling."""
+    from kiteconnect import KiteConnect
+
+    from app.kite_auth import KiteAuthClient
+
+    client, _ = isolated_api_client
+    api_key = "test_kite_key"
+    monkeypatch.setattr(main_mod.settings, "kite_api_key", api_key)
+    monkeypatch.setattr(main_mod.settings, "kite_api_secret", "test_secret")
+    monkeypatch.setattr(main_mod.settings, "kite_redirect_url", "http://127.0.0.1:8000/auth/callback")
+    monkeypatch.setattr(main_mod.settings, "allow_mock_auth", True)
+    main_mod.app.state.kite_session = None
+
+    # 1. Login URL must match official KiteConnect SDK verbatim (no stray redirect_uri param)
+    expected_url = KiteConnect(api_key=api_key).login_url()
+    assert KiteAuthClient(api_key, "test_secret", "http://127.0.0.1:8000/auth/callback").login_url() == expected_url
+    login_resp = client.get("/api/v1/auth/login", follow_redirects=False)
+    assert login_resp.status_code == 307
+    assert login_resp.headers["location"] == expected_url
+
+    html_headers = {"Accept": "text/html,application/xhtml+xml"}
+
+    # 2. Missing request_token: browser gets clean 303 redirect; API gets 422 JSON
+    miss_html = client.get("/auth/callback?status=error", headers=html_headers, follow_redirects=False)
+    assert miss_html.status_code == 303
+    assert miss_html.headers["location"] == "/?kite_auth=error&reason=missing_request_token"
+
+    miss_api = client.get("/api/v1/auth/callback")
+    assert miss_api.status_code == 422
+    assert miss_api.json()["error"]["code"] == "MISSING_REQUEST_TOKEN"
+
+    # 3. Failed exchange: browser gets clean 303 redirect; API gets 502 JSON
+    monkeypatch.setattr(main_mod.settings, "allow_mock_auth", False)
+    monkeypatch.setattr(main_mod.settings, "kite_api_key", "")
+    fail_html = client.get("/auth/callback?request_token=expired_tok", headers=html_headers, follow_redirects=False)
+    assert fail_html.status_code == 303
+    assert fail_html.headers["location"] == "/?kite_auth=error&reason=exchange_failed"
+
+    # 4. Success: browser gets 303 redirect to cockpit (no tokens leaked in URL)
+    monkeypatch.setattr(main_mod.settings, "allow_mock_auth", True)
+    ok_html = client.get("/auth/callback?request_token=abc123", headers=html_headers, follow_redirects=False)
+    assert ok_html.status_code == 303
+    assert ok_html.headers["location"] == "/?kite_auth=connected&user_id=DEMO_USER"
+    assert "access_token" not in ok_html.headers["location"]
+    assert "request_token" not in ok_html.headers["location"]
+
+    # 5. /api/v1/health exposes secret-free kite_session status
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    h_data = health.json()["data"]
+    assert h_data["kite_session"] == {"connected": True, "user_id": "DEMO_USER", "mode": "mock"}
+    assert "access_token" not in str(h_data)
+    assert "request_token" not in str(h_data)
+    assert "demo_access_token" not in str(h_data)
+

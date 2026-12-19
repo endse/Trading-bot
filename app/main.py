@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote_plus
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -184,8 +185,25 @@ def auth_login():
     return RedirectResponse(auth.login_url(), status_code=307)
 
 
+def _prefers_html(request: Request) -> bool:
+    return (
+        "text/html" in request.headers.get("accept", "").lower()
+        and request.query_params.get("format") != "json"
+    )
+
+
 @app.get("/auth/callback", deprecated=True)
-def auth_callback(request_token: str = Query(..., min_length=1)):
+def auth_callback(
+    request: Request,
+    request_token: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+):
+    del status
+    if not request_token or not request_token.strip():
+        if _prefers_html(request):
+            return RedirectResponse("/?kite_auth=error&reason=missing_request_token", status_code=303)
+        raise HTTPException(status_code=422, detail="Missing request_token")
+
     auth = KiteAuthClient(
         api_key=settings.kite_api_key,
         api_secret=settings.kite_api_secret,
@@ -193,8 +211,10 @@ def auth_callback(request_token: str = Query(..., min_length=1)):
         allow_mock_auth=settings.allow_mock_auth,
     )
     try:
-        session_payload = auth.exchange_request_token(request_token)
+        session_payload = auth.exchange_request_token(request_token.strip())
     except KiteAuthError as exc:
+        if _prefers_html(request):
+            return RedirectResponse("/?kite_auth=error&reason=exchange_failed", status_code=303)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     persisted = redis_store.set_encrypted_json(
@@ -205,6 +225,9 @@ def auth_callback(request_token: str = Query(..., min_length=1)):
     )
     summary = public_session_summary(session_payload, persisted=persisted)
     app.state.kite_session = summary
+    if _prefers_html(request):
+        user_id = quote_plus(str(summary.get("user_id") or ""))
+        return RedirectResponse(f"/?kite_auth=connected&user_id={user_id}", status_code=303)
     return summary
 
 
