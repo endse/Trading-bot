@@ -192,3 +192,114 @@ def test_broker_margin_mirror_no_false_halt_on_mis_and_halts_on_real_divergence(
     )
     cash_halt = mirror.reconcile_against_broker(bad_cash_snap, now_utc=now)
     assert cash_halt.ok is False and cash_halt.hard_halt_required is True
+
+
+def test_live_and_promotion_routes_enforce_locks_auth_and_clamping(monkeypatch):
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+
+    from app import main as main_mod
+
+    mem_redis: dict[str, tuple[str, int | None]] = {}
+
+    class MemRedis:
+        def ping(self):
+            return True
+
+        def set(self, k, v, ex=None):
+            mem_redis[k] = (v, ex)
+            return True
+
+        def get(self, k):
+            row = mem_redis.get(k)
+            return row[0] if row else None
+
+        def ttl(self, k):
+            row = mem_redis.get(k)
+            return int(row[1]) if row and row[1] else -2
+
+        def delete(self, k):
+            mem_redis.pop(k, None)
+            return True
+
+    monkeypatch.setattr(main_mod.redis_store, "_client", MemRedis())
+    monkeypatch.setattr(main_mod.harness_store, "open", lambda: None)
+    monkeypatch.setattr(main_mod.harness_store, "_pool", None)
+    monkeypatch.setattr(main_mod.postgres_store, "healthcheck", lambda: True)
+    monkeypatch.setattr(main_mod.settings, "harness_admin_token", "live-secret")
+    monkeypatch.setattr(main_mod.settings, "app_env", "dev")
+    monkeypatch.setattr(main_mod.settings, "kite_session_enc_key", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(main_mod.settings, "live_trading_enabled", False)
+    monkeypatch.setattr(main_mod.settings, "live_capital_cap_inr", 0.0)
+    monkeypatch.setattr(main_mod.settings, "api_rate_limit_per_sec", 50)
+    main_mod.rate_limiter.reset()
+    headers = {"Authorization": "Bearer live-secret"}
+
+    with TestClient(main_mod.app) as client:
+        st = client.get("/api/v1/live/status")
+        assert st.status_code == 200
+        assert st.json()["data"]["live_trading_enabled"] is False
+        assert st.json()["data"]["unlock"]["all_locks_open"] is False
+
+        # Auth enforced
+        assert client.post("/api/v1/live/arm", json={"proof_id": "x", "capital_cap_inr": 1000}).status_code == 401
+        assert client.post("/api/v1/live/disarm").status_code == 401
+
+        # Evaluate promotion for first baseline genome
+        gid = client.get("/api/v1/harness/genomes").json()["data"][0]["genome_id"]
+        eval_resp = client.post(
+            f"/api/v1/harness/genomes/{gid}/evaluate-promotion",
+            json={
+                "backtest_run_id": str(uuid4()),
+                "paper_run_ids": [str(uuid4())],
+                "cpcv_median_sharpe_15x": 1.4,
+                "cpcv_losing_paths": 0,
+                "dsr": 0.97,
+                "pbo": 0.12,
+                "spa_p_value": 0.02,
+                "wfe": 0.65,
+                "shadow_data_sources": ["BROKER_EPHEMERAL"],
+                "shadow_sessions": 21,
+                "shadow_trades_count": 55,
+                "shadow_distinct_regimes": 2,
+                "shadow_hard_breaches": 0,
+                "shadow_net_pnl_inr": 2500.0,
+                "shadow_max_dd_pct": 0.015,
+                "shadow_avg_slippage_bps": 2.8,
+                "backtest_modeled_slippage_bps": 2.5,
+            },
+            headers=headers,
+        )
+        assert eval_resp.status_code == 200
+        proof_data = eval_resp.json()["data"]
+        assert proof_data["passed"] is True
+        proof_id = proof_data["proof_id"]
+
+        # Arm fails closed while LIVE_TRADING_ENABLED=False
+        locked_arm = client.post(
+            "/api/v1/live/arm",
+            json={"proof_id": proof_id, "capital_cap_inr": 200000.0},
+            headers=headers,
+        )
+        assert locked_arm.status_code == 403
+        assert locked_arm.json()["error"]["code"] == "LIVE_EXECUTION_LOCKED"
+
+        # Enable env locks -> arm succeeds and clamps cap strictly to min(req, env)
+        monkeypatch.setattr(main_mod.settings, "live_trading_enabled", True)
+        monkeypatch.setattr(main_mod.settings, "live_capital_cap_inr", 40000.0)
+        armed = client.post(
+            "/api/v1/live/arm",
+            json={"proof_id": proof_id, "capital_cap_inr": 200000.0, "ttl_seconds": 3600},
+            headers=headers,
+        )
+        assert armed.status_code == 200
+        a_data = armed.json()["data"]
+        assert a_data["unlock"]["all_locks_open"] is True
+        assert a_data["unlock"]["effective_capital_cap_inr"] == "40000.00"
+        assert LIVE_UNLOCK_REDIS_KEY in mem_redis
+
+        # Disarm removes Redis lease immediately
+        disarmed = client.post("/api/v1/live/disarm", headers=headers)
+        assert disarmed.status_code == 200
+        assert LIVE_UNLOCK_REDIS_KEY not in mem_redis
+        assert disarmed.json()["data"]["unlock"]["all_locks_open"] is False

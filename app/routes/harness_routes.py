@@ -15,6 +15,7 @@ from app.harness.baselines import DEFAULT_TOKENS, default_mvp_baseline_genomes
 from app.harness.events import DecimalCandle, MarketEvent
 from app.harness.feeds import InMemoryEventFeed, PostgresBarFeed
 from app.harness.genome import StrategyGenome
+from app.harness.promotion import PromotionEvidence, evaluate_promotion_proof
 from app.harness.runner import HarnessRunner, RunConfig, RunSummary
 from app.risk.kill_switch import KillSwitchController
 from app.risk.limits import HardRiskLimits
@@ -31,6 +32,28 @@ class RunCreateRequest(BaseModel):
     symbols: Optional[List[str]] = None
     bars: int = Field(default=40, ge=5, le=500)
     product: Literal["MIS", "CNC"] = "MIS"
+
+
+class EvaluatePromotionRequest(BaseModel):
+    backtest_run_id: str
+    paper_run_ids: List[str] = Field(default_factory=list)
+    cpcv_median_sharpe_15x: float = 0.0
+    cpcv_losing_paths: int = 1
+    dsr: float = 0.0
+    pbo: float = 1.0
+    spa_p_value: float = 1.0
+    wfe: float = 0.0
+    shadow_data_sources: List[str] = Field(default_factory=list)
+    shadow_sessions: int = 0
+    shadow_trades_count: int = 0
+    shadow_distinct_regimes: int = 0
+    shadow_hard_breaches: int = 0
+    shadow_net_pnl_inr: float = 0.0
+    shadow_max_dd_pct: float = 1.0
+    shadow_avg_slippage_bps: float = 0.0
+    backtest_modeled_slippage_bps: float = 2.0
+    shadow_trade_returns_bps: List[float] = Field(default_factory=list)
+    backtest_trade_returns_bps: List[float] = Field(default_factory=list)
 
 
 def _build_synthetic_bar_events(symbols: tuple[str, ...], bars: int) -> List[MarketEvent]:
@@ -248,7 +271,7 @@ class HarnessManager:
         return summary
 
 
-def build_harness_router(*, manager: HarnessManager, write_guard: Any) -> APIRouter:
+def build_harness_router(*, manager: HarnessManager, write_guard: Any, live_gate: Any = None) -> APIRouter:
     router = APIRouter(tags=["harness"])
 
     def _meta(request: Request) -> APIMeta:
@@ -293,6 +316,60 @@ def build_harness_router(*, manager: HarnessManager, write_guard: Any) -> APIRou
         if genome is None:
             raise APIAppError(status_code=404, code="GENOME_NOT_FOUND", message=f"Genome not found: {genome_id}")
         return APIResponse(success=True, data=genome.model_dump(mode="json"), meta=_meta(request), error=None)
+
+    @router.post("/genomes/{genome_id}/evaluate-promotion", dependencies=[Depends(write_guard)], response_model=APIResponse[Dict[str, Any]])
+    async def evaluate_promotion(request: Request, genome_id: str, body: EvaluatePromotionRequest):
+        from uuid import UUID
+
+        genome = manager.get_genome(genome_id)
+        if genome is None:
+            raise APIAppError(status_code=404, code="GENOME_NOT_FOUND", message=f"Genome not found: {genome_id}")
+        try:
+            bt_uuid = UUID(body.backtest_run_id)
+            paper_uuids = tuple(UUID(x) for x in body.paper_run_ids)
+        except ValueError as exc:
+            raise APIAppError(status_code=400, code="INVALID_UUID", message=f"Invalid run UUID: {exc}") from exc
+
+        evidence = PromotionEvidence(
+            genome_id=genome.genome_id,
+            backtest_run_id=bt_uuid,
+            paper_run_ids=paper_uuids,
+            cpcv_median_sharpe_15x=body.cpcv_median_sharpe_15x,
+            cpcv_losing_paths=body.cpcv_losing_paths,
+            dsr=body.dsr,
+            pbo=body.pbo,
+            spa_p_value=body.spa_p_value,
+            wfe=body.wfe,
+            shadow_data_sources=tuple(body.shadow_data_sources),
+            shadow_sessions=body.shadow_sessions,
+            shadow_trades_count=body.shadow_trades_count,
+            shadow_distinct_regimes=body.shadow_distinct_regimes,
+            shadow_hard_breaches=body.shadow_hard_breaches,
+            shadow_net_pnl_inr=Decimal(str(body.shadow_net_pnl_inr)),
+            shadow_max_dd_pct=body.shadow_max_dd_pct,
+            shadow_avg_slippage_bps=body.shadow_avg_slippage_bps,
+            backtest_modeled_slippage_bps=body.backtest_modeled_slippage_bps,
+            shadow_trade_returns_bps=tuple(body.shadow_trade_returns_bps),
+            backtest_trade_returns_bps=tuple(body.backtest_trade_returns_bps),
+        )
+        proof = evaluate_promotion_proof(evidence)
+        if live_gate is not None:
+            live_gate.store_proof(proof)
+        if manager.harness_store._pool is not None:
+            try:
+                await run_in_threadpool(
+                    manager.harness_store.upsert_promotion_proof,
+                    proof_id=str(proof.proof_id),
+                    genome_id=str(proof.genome_id),
+                    backtest_run_id=str(proof.backtest_run_id),
+                    paper_run_ids=[str(r) for r in proof.paper_run_ids],
+                    checks_json={"checks": proof.checks, "metrics": proof.metrics},
+                    passed=proof.passed,
+                    expires_at=proof.expires_at,
+                )
+            except Exception:
+                pass
+        return APIResponse(success=True, data=proof.to_dict(), meta=_meta(request), error=None)
 
     @router.get("/portfolios/{run_id}/{bot_id}", response_model=APIResponse[Dict[str, Any]])
     def get_portfolio(request: Request, run_id: str, bot_id: str):
