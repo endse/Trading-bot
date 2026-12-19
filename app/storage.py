@@ -151,6 +151,16 @@ class RedisStateStore:
             logger.debug("Redis ttl failed for key=%s: %s", cache_key, exc)
             return None
 
+    def delete(self, cache_key: str) -> bool:
+        if self._client is None or not hasattr(self._client, "delete"):
+            return False
+        try:
+            self._client.delete(cache_key)
+            return True
+        except Exception as exc:
+            logger.warning("Redis delete failed for key=%s: %s", cache_key, exc)
+            return False
+
 
 class PostgresCandleStore:
     def __init__(self, dsn: str):
@@ -832,3 +842,66 @@ class PostgresHarnessStore:
                     ),
                 )
             conn.commit()
+
+    def upsert_promotion_proof(
+        self,
+        *,
+        proof_id: str,
+        genome_id: str,
+        backtest_run_id: str,
+        paper_run_ids: Iterable[str],
+        checks_json: Dict[str, Any],
+        passed: bool,
+        expires_at: datetime,
+        approved_by: str | None = None,
+        approved_at: datetime | None = None,
+    ) -> None:
+        sql = (
+            "INSERT INTO promotion_proofs "
+            "(proof_id, genome_id, backtest_run_id, paper_run_ids, checks_json, passed, approved_by, approved_at, expires_at) "
+            "VALUES (%s, %s, %s, %s::uuid[], %s::jsonb, %s, %s, %s, %s) "
+            "ON CONFLICT (proof_id) DO UPDATE SET "
+            "checks_json = EXCLUDED.checks_json, passed = EXCLUDED.passed, "
+            "approved_by = EXCLUDED.approved_by, approved_at = EXCLUDED.approved_at, expires_at = EXCLUDED.expires_at"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql,
+                    (
+                        proof_id,
+                        genome_id,
+                        backtest_run_id,
+                        list(paper_run_ids),
+                        json.dumps(checks_json, default=str),
+                        bool(passed),
+                        approved_by,
+                        ensure_utc(approved_at) if approved_at is not None else None,
+                        ensure_utc(expires_at),
+                    ),
+                )
+            conn.commit()
+
+    def get_promotion_proof(self, proof_id: str) -> Optional[Dict[str, Any]]:
+        sql = (
+            "SELECT proof_id, genome_id, backtest_run_id, paper_run_ids, checks_json, passed, approved_by, approved_at, expires_at, created_at "
+            "FROM promotion_proofs WHERE proof_id = %s"
+        )
+        with self._connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, (proof_id,))
+                row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "proof_id": str(row[0]),
+            "genome_id": str(row[1]),
+            "backtest_run_id": str(row[2]),
+            "paper_run_ids": [str(x) for x in (row[3] or [])],
+            "checks_json": row[4] if isinstance(row[4], dict) else json.loads(row[4]),
+            "passed": bool(row[5]),
+            "approved_by": row[6],
+            "approved_at": ensure_utc(row[7]) if row[7] is not None else None,
+            "expires_at": ensure_utc(row[8]),
+            "created_at": ensure_utc(row[9]),
+        }
