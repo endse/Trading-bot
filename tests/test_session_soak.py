@@ -9,7 +9,7 @@ from app.candle_engine import CandleAggregator
 from app.config import Settings
 from app.harness import HarnessRunner, KiteLiveFeed, RunConfig, default_mvp_baseline_genomes
 from app.harness.baselines import DEFAULT_TOKENS
-from app.harness.events import DecimalMarketState, FillEvent, OrderIntent
+from app.harness.events import FillEvent, OrderIntent
 from app.harness.shadow import ShadowSessionRunner
 from app.models import Tick
 from app.risk.limits import HardRiskLimits

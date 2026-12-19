@@ -4,12 +4,10 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-import pytest
 from hypothesis import given, settings, strategies as st
 
 from app.harness.clock import SimClock
 from app.harness.events import (
-    DecimalCandle,
     DecimalMarketState,
     FeatureSnapshot,
     FillEvent,

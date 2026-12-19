@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "tradingbot-diagnostics": {
+      "command": "python",
+      "args": [
+        "-c",
+        "import os, pathlib, runpy; root = pathlib.Path(os.environ.get('PLUGIN_ROOT', '.agents/plugins/tradingbot-mcp')); runpy.run_path(str(root / 'launcher.py'), run_name='__main__')"
+      ]
+    }
+  }
+}

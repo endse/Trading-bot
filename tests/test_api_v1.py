@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app import main as main_mod
-from app.models import Candle, Tick
+from app.models import Candle
 
 
 @pytest.fixture

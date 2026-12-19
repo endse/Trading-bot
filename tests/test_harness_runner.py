@@ -12,7 +12,7 @@ from app.harness import (
     RunConfig,
     default_mvp_baseline_genomes,
 )
-from app.harness.events import FillEvent, OrderIntent, OrderUpdate
+from app.harness.events import FillEvent, OrderUpdate
 from app.models import Tick
 
 

@@ -17,6 +17,14 @@ dependencies = [
   "pytest==8.3.3",
   "httpx==0.27.2",
   "kiteconnect>=5.2.2",
+  "hypothesis>=6.100.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.8.0",
+  "mypy>=1.13.0",
+  "pytest-cov>=6.0.0",
 ]
 
 [build-system]
@@ -29,3 +37,31 @@ testpaths = ["tests"]
 markers = [
   "integration: live Docker Postgres/Redis integration tests",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [".venv", "frontend", ".git", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501", "B008", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+"app/sim/__init__.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+exclude = ["^\\.venv/", "^frontend/"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["tests/*", "scripts/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
