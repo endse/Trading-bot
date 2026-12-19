@@ -53,31 +53,75 @@ def build_v1_router(
             and request.query_params.get("format") != "json"
         )
 
-    def _resolve_kite_session_status(request: Request, current: Settings) -> Dict[str, Any]:
+    def _resolve_kite_session_details(request: Request, current: Settings) -> Dict[str, Any]:
+        enc_key_persistent = not current.kite_session_enc_key_is_ephemeral
+        redis_reachable = False
+        try:
+            redis_reachable = redis_store.ping()
+        except Exception:
+            redis_reachable = False
+
+        if redis_reachable:
+            try:
+                stored = redis_store.get_encrypted_json(
+                    "kite:session:active",
+                    enc_key=current.kite_session_enc_key,
+                )
+            except Exception:
+                request.app.state.kite_session = None
+                return {
+                    "connected": False,
+                    "user_id": None,
+                    "mode": None,
+                    "login_ts": None,
+                    "ttl_seconds": None,
+                    "persisted": False,
+                    "enc_key_persistent": enc_key_persistent,
+                }
+            if isinstance(stored, dict) and stored.get("access_token"):
+                summary = public_session_summary(stored, persisted=True)
+                summary["login_ts"] = stored.get("login_ts")
+                request.app.state.kite_session = summary
+                return {
+                    "connected": True,
+                    "user_id": stored.get("user_id"),
+                    "mode": stored.get("mode"),
+                    "login_ts": stored.get("login_ts"),
+                    "ttl_seconds": redis_store.ttl("kite:session:active"),
+                    "persisted": True,
+                    "enc_key_persistent": enc_key_persistent,
+                }
+            cached = getattr(request.app.state, "kite_session", None)
+            if isinstance(cached, dict) and cached.get("session_persisted"):
+                request.app.state.kite_session = None
+
         cached = getattr(request.app.state, "kite_session", None)
         if isinstance(cached, dict) and cached.get("status") == "session_created":
             return {
                 "connected": True,
                 "user_id": cached.get("user_id"),
                 "mode": cached.get("mode"),
+                "login_ts": cached.get("login_ts"),
+                "ttl_seconds": None,
+                "persisted": bool(cached.get("session_persisted")),
+                "enc_key_persistent": enc_key_persistent,
             }
-        try:
-            stored = redis_store.get_encrypted_json(
-                "kite:session:active",
-                enc_key=current.kite_session_enc_key,
-            )
-            if isinstance(stored, dict) and stored.get("access_token"):
-                return {
-                    "connected": True,
-                    "user_id": stored.get("user_id"),
-                    "mode": stored.get("mode"),
-                }
-        except Exception:
-            pass
         return {
             "connected": False,
             "user_id": None,
             "mode": None,
+            "login_ts": None,
+            "ttl_seconds": None,
+            "persisted": False,
+            "enc_key_persistent": enc_key_persistent,
+        }
+
+    def _resolve_kite_session_status(request: Request, current: Settings) -> Dict[str, Any]:
+        details = _resolve_kite_session_details(request, current)
+        return {
+            "connected": details["connected"],
+            "user_id": details["user_id"],
+            "mode": details["mode"],
         }
 
     @router.get("/health", response_model=APIResponse[Dict[str, Any]])
@@ -102,9 +146,25 @@ def build_v1_router(
             error=None,
         )
 
-    @router.get("/auth/login")
-    def v1_auth_login():
+    @router.get("/auth/status", response_model=APIResponse[Dict[str, Any]])
+    async def v1_auth_status(request: Request):
         current = settings_getter()
+        details = await run_in_threadpool(_resolve_kite_session_details, request, current)
+        return APIResponse(
+            success=True,
+            data=details,
+            meta=_meta(request),
+            error=None,
+        )
+
+    @router.get("/auth/login")
+    async def v1_auth_login(request: Request, force: bool = Query(default=False)):
+        current = settings_getter()
+        if not force and _prefers_html(request):
+            details = await run_in_threadpool(_resolve_kite_session_details, request, current)
+            if details["connected"]:
+                user_id = quote_plus(str(details.get("user_id") or ""))
+                return RedirectResponse(f"/?kite_auth=connected&user_id={user_id}&reused=1", status_code=303)
         if current.app_env == "prod" and not current.kite_api_key:
             raise APIAppError(status_code=503, code="KITE_NOT_CONFIGURED", message="KITE_API_KEY is not configured")
         auth = KiteAuthClient(
@@ -150,7 +210,9 @@ def build_v1_router(
             ttl_seconds=ttl,
         )
         summary = public_session_summary(session_payload, persisted=persisted)
-        request.app.state.kite_session = summary
+        cached_summary = dict(summary)
+        cached_summary["login_ts"] = session_payload.get("login_ts")
+        request.app.state.kite_session = cached_summary
         if _prefers_html(request):
             user_id = quote_plus(str(summary.get("user_id") or ""))
             return RedirectResponse(f"/?kite_auth=connected&user_id={user_id}", status_code=303)
@@ -339,11 +401,13 @@ def build_v1_router(
             if raw_flag == "1":
                 ks["active"] = True
             states_dump = {sym: st.model_dump(mode="json") for sym, st in service.all_states().items()}
+            kite_session = await run_in_threadpool(_resolve_kite_session_status, request, settings_getter())
             initial_payload = {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "states": states_dump,
                 "kill_switch": ks,
                 "ephemeral_ticks": service.ephemeral_tick_count(),
+                "kite_session": kite_session,
             }
             yield _format_sse(event_id, "snapshot", initial_payload)
             if once:

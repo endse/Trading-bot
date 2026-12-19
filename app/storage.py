@@ -141,6 +141,16 @@ class RedisStateStore:
             return None
         return decrypt_session(str(raw), enc_key)
 
+    def ttl(self, cache_key: str) -> Optional[int]:
+        if self._client is None or not hasattr(self._client, "ttl"):
+            return None
+        try:
+            remaining = int(self._client.ttl(cache_key))
+            return remaining if remaining > 0 else None
+        except Exception as exc:
+            logger.debug("Redis ttl failed for key=%s: %s", cache_key, exc)
+            return None
+
 
 class PostgresCandleStore:
     def __init__(self, dsn: str):

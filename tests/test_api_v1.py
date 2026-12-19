@@ -24,6 +24,12 @@ def isolated_api_client(monkeypatch):
             row = mem_redis.get(k)
             return row[0] if row else None
 
+        def ttl(self, k):
+            row = mem_redis.get(k)
+            if not row or row[1] is None:
+                return -2
+            return int(row[1]) if int(row[1]) > 0 else -1
+
     monkeypatch.setattr(main_mod.redis_store, "_client", MemRedis())
     monkeypatch.setattr(main_mod.harness_store, "open", lambda: None)
     monkeypatch.setattr(main_mod.harness_store, "_pool", None)
@@ -301,4 +307,118 @@ def test_kite_oauth_login_url_matches_sdk_and_browser_callback_flow(isolated_api
     assert "access_token" not in str(h_data)
     assert "request_token" not in str(h_data)
     assert "demo_access_token" not in str(h_data)
+
+
+def test_kite_session_persists_across_server_restart_and_auth_status(isolated_api_client):
+    """Persisted Redis Kite session auto-hydrates on lifespan restart and is reused on browser login."""
+    import json
+
+    client, mem_redis = isolated_api_client
+    html_headers = {"Accept": "text/html,application/xhtml+xml"}
+
+    # Login via callback and confirm encrypted session is written to Redis
+    cb = client.get("/api/v1/auth/callback?request_token=persist_tok")
+    assert cb.status_code == 200
+    assert cb.json()["data"]["session_persisted"] is True
+    assert "kite:session:active" in mem_redis
+
+    # Simulate process restart: wipe in-memory app.state and re-run FastAPI lifespan
+    main_mod.app.state.kite_session = None
+    with TestClient(main_mod.app) as restarted_client:
+        assert isinstance(main_mod.app.state.kite_session, dict)
+        assert main_mod.app.state.kite_session["user_id"] == "DEMO_USER"
+        assert main_mod.app.state.kite_session["session_persisted"] is True
+
+        status_resp = restarted_client.get("/api/v1/auth/status")
+        assert status_resp.status_code == 200
+        status_body = status_resp.json()
+        assert status_body["success"] is True
+        details = status_body["data"]
+        assert details["connected"] is True
+        assert details["user_id"] == "DEMO_USER"
+        assert details["mode"] == "mock"
+        assert details["persisted"] is True
+        assert isinstance(details["ttl_seconds"], int) and details["ttl_seconds"] > 0
+        assert isinstance(details["login_ts"], str) and len(details["login_ts"]) > 0
+        assert "access_token" not in str(details)
+        assert "request_token" not in str(details)
+        assert "demo_access_token" not in str(details)
+
+        health = restarted_client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert health.json()["data"]["kite_session"] == {
+            "connected": True,
+            "user_id": "DEMO_USER",
+            "mode": "mock",
+        }
+
+        sse = restarted_client.get("/api/v1/stream?once=true")
+        assert sse.status_code == 200
+        data_lines = [line[len("data: ") :] for line in sse.text.splitlines() if line.startswith("data: ")]
+        assert len(data_lines) >= 1
+        snap = json.loads(data_lines[0])
+        assert snap["kite_session"] == {"connected": True, "user_id": "DEMO_USER", "mode": "mock"}
+
+        # Browser login reuses active session instead of bouncing to Zerodha
+        reused_v1 = restarted_client.get("/api/v1/auth/login", headers=html_headers, follow_redirects=False)
+        assert reused_v1.status_code == 303
+        assert reused_v1.headers["location"] == "/?kite_auth=connected&user_id=DEMO_USER&reused=1"
+
+        reused_legacy = restarted_client.get("/auth/login", headers=html_headers, follow_redirects=False)
+        assert reused_legacy.status_code == 303
+        assert reused_legacy.headers["location"] == "/?kite_auth=connected&user_id=DEMO_USER&reused=1"
+
+        # Explicit ?force=true still triggers Zerodha OAuth redirect
+        forced = restarted_client.get("/api/v1/auth/login?force=true", headers=html_headers, follow_redirects=False)
+        assert forced.status_code == 307
+        assert "kite.zerodha.com/connect/login" in forced.headers["location"]
+
+
+def test_kite_session_expiry_and_rotated_key_fail_closed(isolated_api_client):
+    """Expired Redis sessions clear stale memory state and rotated Fernet keys fail closed cleanly."""
+    from app.kite_auth import encrypt_session
+
+    client, mem_redis = isolated_api_client
+
+    cb = client.get("/api/v1/auth/callback?request_token=exp_tok")
+    assert cb.status_code == 200
+    assert main_mod.app.state.kite_session is not None
+
+    # Simulate Redis TTL expiry (e.g. after daily 05:55 IST flush)
+    mem_redis.pop("kite:session:active", None)
+    status_resp = client.get("/api/v1/auth/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["data"]["connected"] is False
+    assert status_resp.json()["data"]["persisted"] is False
+    assert main_mod.app.state.kite_session is None
+
+    health_resp = client.get("/api/v1/health")
+    assert health_resp.status_code == 200
+    assert health_resp.json()["data"]["kite_session"] == {
+        "connected": False,
+        "user_id": None,
+        "mode": None,
+    }
+
+    # Simulate ciphertext sealed with a rotated/mismatched Fernet key
+    other_key = Fernet.generate_key().decode("ascii")
+    sealed = encrypt_session({"access_token": "tok", "user_id": "OTHER", "mode": "live"}, other_key)
+    mem_redis["kite:session:active"] = (sealed, 3600)
+
+    with TestClient(main_mod.app) as restarted_client:
+        assert main_mod.app.state.kite_session is None
+        after_rotate = restarted_client.get("/api/v1/auth/status")
+        assert after_rotate.status_code == 200
+        assert after_rotate.json()["data"]["connected"] is False
+
+
+def test_settings_detects_ephemeral_vs_explicit_enc_key(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.delenv("KITE_SESSION_ENC_KEY", raising=False)
+    ephemeral_settings = Settings(_env_file=None)
+    assert ephemeral_settings.kite_session_enc_key_is_ephemeral is True
+
+    explicit_settings = Settings(_env_file=None, kite_session_enc_key=Fernet.generate_key().decode("ascii"))
+    assert explicit_settings.kite_session_enc_key_is_ephemeral is False
 

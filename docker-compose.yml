@@ -5,6 +5,8 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -41,9 +43,15 @@ services:
       APP_ENV: ${APP_ENV:-dev}
       REDIS_URL: redis://redis:6379/0
       POSTGRES_URL: postgresql://${POSTGRES_USER:-tradingbot}:${POSTGRES_PASSWORD:-tradingbot}@postgres:5432/${POSTGRES_DB:-tradingbot}
+      KITE_API_KEY: ${KITE_API_KEY:-}
+      KITE_API_SECRET: ${KITE_API_SECRET:-}
+      KITE_REDIRECT_URL: ${KITE_REDIRECT_URL:-http://127.0.0.1:8000/auth/callback}
+      KITE_SESSION_ENC_KEY: ${KITE_SESSION_ENC_KEY:-}
+      ALLOW_MOCK_AUTH: ${ALLOW_MOCK_AUTH:-false}
     ports:
       - "127.0.0.1:8000:8000"
     restart: unless-stopped
 
 volumes:
   postgres_data:
+  redis_data:

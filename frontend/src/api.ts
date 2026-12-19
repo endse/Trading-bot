@@ -202,6 +202,7 @@ export interface StreamCallbacks {
     states: Record<string, MarketStateItem>;
     kill_switch: KillSwitchState;
     ephemeral_ticks: number;
+    kite_session?: KiteSessionStatus;
   }) => void;
   onTick: (payload: {
     symbol: string;
