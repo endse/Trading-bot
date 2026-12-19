@@ -1,1 +1,0 @@
-"""Market data application package."""

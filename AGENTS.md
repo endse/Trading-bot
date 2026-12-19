@@ -20,12 +20,22 @@ description: Git branch synchronization, push policy, and worktree creation rule
      - If rebase conflicts occur, immediately run `git rebase --abort` and ask the user how to proceed.
      - If local commits are already ahead of `@{u}` after pulling, push them (`git push`) so the remote working branch starts in sync.
 
-## 2. Finishing Work (Push Working Branch)
+## 2. Atomic Verified Commits (Rollback Checkpoints)
+
+- **Commit every verified unit separately**: Whenever a discrete change (feature, bug fix, UI upgrade, script, or policy update) is implemented and verified working (relevant tests passing, build clean, and/or live browser check green), immediately commit it as its own atomic commit before starting the next change.
+- **Detailed rollback-friendly messages**: Use a conventional commit subject (`feat(...)`, `fix(...)`, `chore(...)`, etc.) plus a detailed body documenting:
+  1. **What changed** (key files and behavior),
+  2. **Why** (problem solved or requirement met), and
+  3. **Verification** (exact test/build/live checks and results).
+- **Safe revertability**: Never bundle unrelated verified units into a single commit, so any regression can be rolled back cleanly via `git revert <sha>`.
+- **Never stage secrets or artifacts**: Stage explicit file paths only (`git add <paths>`); never commit `.env`, `.venv/`, `.pytest_cache/`, `__pycache__/`, or ignored build outputs (`frontend/dist/`).
+
+## 3. Finishing Work (Push Working Branch)
 
 - Always push completed commits to the active working branch (`git push -u origin <branch>` on first push, `git push` thereafter).
 - Never push directly to `main`.
 
-## 3. Creating a New Worktree from `main`
+## 4. Creating a New Worktree from `main`
 
 Always sync `origin/main` before creating any new worktree:
 
@@ -39,7 +49,7 @@ fi
 git worktree add -b <type>/<slug> ../Trading-bot-<slug> origin/main
 ```
 
-- **Location**: Place new worktrees in sibling directories (`../Trading-bot-<slug>`) outside the repo root so they stay untracked (this repository has no `.gitignore`).
+- **Location**: Place new worktrees in sibling directories (`../Trading-bot-<slug>`) outside the repo root so they stay cleanly isolated from local build/env artifacts (`.venv/`, `.pytest_cache/` are ignored via `.gitignore`).
 - **Branch naming**: Use `type/<slug>` prefixes (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`).
 - **Upstream tracking**: Do not push an empty branch on creation; push with `git push -u origin <type>/<slug>` on the first commit.
 - **Python environment**: Reuse the existing `.venv` already on `PATH` by default; only create a worktree-local `.venv` if `requirements.txt` or Python dependencies differ on that branch.
