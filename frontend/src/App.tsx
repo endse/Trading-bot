@@ -12,6 +12,7 @@ import {
   type CandleItem,
   type HealthData,
   type KillSwitchState,
+  type KiteSessionStatus,
   type MarketStateItem,
   type StatusData,
 } from "./api";
@@ -31,6 +32,7 @@ export default function App() {
     source: "operator",
   });
   const [health, setHealth] = useState<HealthData | null>(null);
+  const [kiteSession, setKiteSession] = useState<KiteSessionStatus | null>(null);
   const [statusData, setStatusData] = useState<StatusData | null>(null);
   const [configuredSymbols, setConfiguredSymbols] = useState<string[]>([]);
   const [states, setStates] = useState<Record<string, MarketStateItem>>({});
@@ -50,9 +52,14 @@ export default function App() {
     const kiteAuth = params.get("kite_auth");
     if (kiteAuth === "connected") {
       const uid = params.get("user_id") || "";
+      const reused = params.get("reused") === "1";
       setOauthNotice({
         kind: "connected",
-        message: uid ? `Kite session connected (${uid})` : "Kite session connected",
+        message: reused
+          ? `Kite session already active (${uid || "CONNECTED"}) — persisted in Redis until 05:55 IST`
+          : uid
+            ? `Kite session connected (${uid})`
+            : "Kite session connected",
       });
       window.history.replaceState({}, document.title, window.location.pathname);
     } else if (kiteAuth === "error") {
@@ -80,6 +87,9 @@ export default function App() {
         fetchKillSwitch(),
       ]);
       setHealth(h);
+      if (h.kite_session) {
+        setKiteSession(h.kite_session);
+      }
       setStatusData(s);
       setEphemeralTicks(s.ephemeral_ticks);
       setKillSwitch(ks);
@@ -139,6 +149,9 @@ export default function App() {
           setStates((prev) => ({ ...prev, ...snap.states }));
           setKillSwitch(snap.kill_switch);
           setEphemeralTicks(snap.ephemeral_ticks);
+          if (snap.kite_session) {
+            setKiteSession(snap.kite_session);
+          }
         },
         onTick: (tickEvt) => {
           setLastEventTs(tickEvt.state.timestamp);
@@ -208,7 +221,7 @@ export default function App() {
         sseStatus={sseStatus}
         killSwitch={killSwitch}
         lastEventTs={lastEventTs}
-        kiteSession={health?.kite_session ?? null}
+        kiteSession={kiteSession ?? health?.kite_session ?? null}
         oauthNotice={oauthNotice}
         onDismissOauthNotice={() => setOauthNotice(null)}
         onActivateKillSwitch={handleActivateKillSwitch}

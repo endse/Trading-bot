@@ -64,6 +64,11 @@ class Settings(BaseSettings):
             return [str(item).strip().upper() for item in value if str(item).strip()]
         raise ValueError("instruments must be a CSV string or sequence of symbols")
 
+    @property
+    def kite_session_enc_key_is_ephemeral(self) -> bool:
+        """Return True when KITE_SESSION_ENC_KEY fell back to an ephemeral runtime key."""
+        return "kite_session_enc_key" not in self.model_fields_set
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls()

@@ -71,9 +71,40 @@ def _pg_health() -> bool:
     return postgres_store.healthcheck()
 
 
+def _hydrate_kite_session(application: FastAPI) -> Optional[dict]:
+    try:
+        stored = redis_store.get_encrypted_json(
+            "kite:session:active",
+            enc_key=settings.kite_session_enc_key,
+        )
+    except Exception as exc:
+        logger.warning("Failed hydrating persisted Kite session from Redis at startup: %s", exc)
+        application.state.kite_session = None
+        return None
+    if isinstance(stored, dict) and stored.get("access_token"):
+        summary = public_session_summary(stored, persisted=True)
+        summary["login_ts"] = stored.get("login_ts")
+        application.state.kite_session = summary
+        ttl_remaining = redis_store.ttl("kite:session:active")
+        logger.info(
+            "Hydrated persisted Kite session from Redis (user_id=%s, mode=%s, ttl_seconds=%s)",
+            summary.get("user_id"),
+            summary.get("mode"),
+            ttl_remaining,
+        )
+        return summary
+    application.state.kite_session = None
+    return None
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     application.state.kite_session = None
+    if settings.kite_session_enc_key_is_ephemeral:
+        logger.warning(
+            "KITE_SESSION_ENC_KEY is ephemeral (not set in env/.env); persisted Redis Kite sessions will not survive restarts."
+        )
+    _hydrate_kite_session(application)
     try:
         harness_store.open()
         if settings.auto_migrate:
@@ -173,7 +204,30 @@ def health():
 
 
 @app.get("/auth/login", deprecated=True)
-def auth_login():
+def auth_login(request: Request, force: bool = Query(default=False)):
+    if not force and _prefers_html(request):
+        reused_user_id: Optional[str] = None
+        try:
+            stored = redis_store.get_encrypted_json(
+                "kite:session:active",
+                enc_key=settings.kite_session_enc_key,
+            )
+            if isinstance(stored, dict) and stored.get("access_token"):
+                summary = public_session_summary(stored, persisted=True)
+                summary["login_ts"] = stored.get("login_ts")
+                request.app.state.kite_session = summary
+                reused_user_id = str(summary.get("user_id") or "")
+        except Exception:
+            pass
+        if reused_user_id is None:
+            cached = getattr(request.app.state, "kite_session", None)
+            if isinstance(cached, dict) and cached.get("status") == "session_created" and not cached.get("session_persisted"):
+                reused_user_id = str(cached.get("user_id") or "")
+        if reused_user_id is not None:
+            return RedirectResponse(
+                f"/?kite_auth=connected&user_id={quote_plus(reused_user_id)}&reused=1",
+                status_code=303,
+            )
     if settings.app_env == "prod" and not settings.kite_api_key:
         raise HTTPException(status_code=503, detail="KITE_API_KEY is not configured")
     auth = KiteAuthClient(
@@ -224,7 +278,9 @@ def auth_callback(
         ttl_seconds=seconds_until_next_kite_flush(),
     )
     summary = public_session_summary(session_payload, persisted=persisted)
-    app.state.kite_session = summary
+    cached_summary = dict(summary)
+    cached_summary["login_ts"] = session_payload.get("login_ts")
+    app.state.kite_session = cached_summary
     if _prefers_html(request):
         user_id = quote_plus(str(summary.get("user_id") or ""))
         return RedirectResponse(f"/?kite_auth=connected&user_id={user_id}", status_code=303)

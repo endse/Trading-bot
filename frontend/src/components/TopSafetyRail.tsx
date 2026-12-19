@@ -154,7 +154,7 @@ export function TopSafetyRail({
             href="/api/v1/auth/login"
             title={
               kiteSession?.connected
-                ? `Connected (${kiteSession.mode || "live"}) — click to re-authenticate Kite session`
+                ? `Connected (${kiteSession.mode || "live"}) · persisted in Redis until 05:55 IST (use /api/v1/auth/login?force=true to force re-auth)`
                 : "Start Daily Kite OAuth Session"
             }
           >
