@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend-tests:
+    name: Backend Tests (Postgres 16 + Redis 7)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: tradingbot
+          POSTGRES_USER: tradingbot
+          POSTGRES_PASSWORD: ${{ secrets.CI_DB_PASSWORD || 'tradingbot_ci_ephemeral' }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tradingbot -d tradingbot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pytest with live Postgres/Redis (0 skipped required)
+        env:
+          APP_ENV: test
+          POSTGRES_URL: postgresql://tradingbot:${{ secrets.CI_DB_PASSWORD || 'tradingbot_ci_ephemeral' }}@127.0.0.1:5432/tradingbot
+          REDIS_URL: redis://127.0.0.1:6379/0
+          ALLOW_MOCK_AUTH: "false"
+        run: |
+          pytest -q --strict-markers --junitxml=pytest-report.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("pytest-report.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"JUNIT_SUMMARY total={total} skipped={skipped} failures={failures} errors={errors}")
+          assert total >= 69, f"Expected >= 69 tests, got {total}"
+          assert skipped == 0, f"Expected 0 skipped tests, got {skipped}"
+          assert failures == 0 and errors == 0, f"Failures={failures}, Errors={errors}"
+          PY
+
+      - name: Upload pytest report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: pytest-report.xml
+
+  frontend-build:
+    name: Frontend Typecheck, Build & Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Security audit (high+)
+        run: npm audit --audit-level=high
+
+  docker-build:
+    name: Docker Build & Smoke Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t tradingbot:ci .
+
+      - name: Smoke check non-root user, tzdata, and app imports
+        run: |
+          docker run --rm tradingbot:ci python -c "import os; from zoneinfo import ZoneInfo; import app.main, app.sim; assert os.geteuid() != 0, 'Container must not run as root'; assert ZoneInfo('Asia/Kolkata') is not None; print('DOCKER_SMOKE_OK')"
