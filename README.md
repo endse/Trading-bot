@@ -1,22 +1,22 @@
-# Trading-Bot — NSE Market-Data Foundation, PR-4 Simulator & Operator Cockpit
+# Trading-Bot — NSE Stage 1 MVP, Trading Harness & Operator Cockpit
 
 > [!WARNING]
 > **PAPER & SIMULATION MODE ONLY — LIVE TRADING HARD-DISABLED BY DEFAULT**
-> The current codebase contains **zero live order-placement code**. Under the aligned Gated Two-Stage architecture ([`docs/README.md`](./docs/README.md)), live broker execution (`app/execution/broker_kite.py`) remains hard-disabled until Stage 1 completes and a candidate strategy clears all **4 simultaneous live-unlock locks** plus the automated **Promotion Proof Gate** (`>= 20` live shadow NSE sessions, `>= 50` round-trip trades across `>= 2` volatility regimes, `CPCV` median net Sharpe `>= 1.2` at `1.5×` slippage, `DSR >= 0.95`, `PBO < 0.20`, `0` hard risk breaches).
+> Live broker execution ([`app/execution/broker_kite.py`](./app/execution/broker_kite.py)) is **hard-disabled by default** (`LIVE_TRADING_ENABLED=false`). Under the aligned Gated Two-Stage architecture ([`docs/README.md`](./docs/README.md)), live orders remain blocked until a candidate strategy clears all **4 simultaneous live-unlock locks** plus the automated **Promotion Proof Gate** (`>= 20` live shadow NSE sessions, `>= 50` round-trip trades across `>= 2` volatility regimes, `CPCV` median net Sharpe `>= 1.2` at `1.5×` slippage, `DSR >= 0.95`, `PBO < 0.20`, `0` hard risk breaches).
 
 ---
 
 ## 1. Current Status vs. Aligned Target Architecture
 
-| Dimension | Current Implementation (`HEAD`) | Aligned Gated Blueprint ([`docs/`](./docs/README.md)) |
+| Dimension | Current Implementation (`feat/phase1-completion`) | Aligned Gated Blueprint ([`docs/`](./docs/README.md)) |
 |---|---|---|
-| **Runtime & API** | Hardened FastAPI service ([`app/main.py`](./app/main.py), [`app/api/v1.py`](./app/api/v1.py)) with `/api/v1/*` envelopes, bearer auth + rate limits, deprecation headers on 8 legacy routes, SSE stream (`GET /api/v1/stream`), kill-switch API, and Kite v3 OAuth + Fernet-encrypted Redis session ([`app/kite_auth.py`](./app/kite_auth.py)) | **Stage 1 MVP**: Unified Event-Driven Harness (`BACKTEST`, `PAPER_LIVE` shadow, and 4-lock `LIVE` canary) built on deterministic `OHLCV` (`DecimalCandle`), `50–500 ms` simulated latency, and `ZerodhaNSECostModel`. **Stage 2**: L2 5-level `MODE_FULL` & 500-bot Arena |
-| **NSE Sim & Costs (PR-4)** | Implemented in [`app/sim/`](./app/sim/): exact `Decimal` Apr-2025/2026 price-tiered tick grid ([`tick_size.py`](./app/sim/tick_size.py)), 12-phase late-2026 `SessionFSM` incl. Aug 3–Dec 4 CAS pilot replay & MWCB halts ([`session_fsm.py`](./app/sim/session_fsm.py)), and `ZerodhaNSECostModel` (`exact`/`contract_note`, `reconcile_same_day_cnc`, Budget 2026 F&O STT) ([`costs.py`](./app/sim/costs.py)) | **PR-5** adds `app/harness/*` + dual-mode `SimulatedBroker`; **PR-6** adds 10-layer `RiskGovernor` & CPCV/DSR/PBO suite; **PR-7** adds Mode 3 shadow & 4-lock `KiteLiveBroker` |
-| **Operator Cockpit UI** | Static React + Vite + TypeScript SPA ([`frontend/`](./frontend/)) powered by **KLineCharts v9 (Apache-2.0)** with built-in indicators (`EMA`, `BOLL`, `VOL`, `RSI`, `MACD`), drawing tools, IST crosshair, `Kite: <user_id>` connected badge, 1.2s Hold-to-Kill, and `scripts/sim_feed.py` 10-symbol live dev feed ([`docs/10-operator-interface-spec.md`](./docs/10-operator-interface-spec.md)) | Stage 1B–1C tabs add Two-Bucket Floor & Risk Event Audit, Promotion Scorecard, and 4-Lock Canary Arm/Disarm |
-| **Segment & Cadence** | Passive tick ingestion, candle rollup (`1m`/`5m`/`15m`, `ADJUSTED`/`RAW`, DB+live merge), and NSE session/cost simulation | **Live `MIS` MVP** (`1×` cash-backed NSE cash equities, `5m–30m` horizons, **`36–54 bps` hurdle** at `3.0×` RT cost; `<= 20` SEBI mods/s cap, `<= 5 OPS` bot throttle). **`CNC`** benchmarked offline and gated in Stage 2 |
-| **Model Stack** | Zero LLM on tick path | **Stage 1 MVP**: **`₹0/mo` cloud LLM spend**. **Stage 2 Conditional ([`ADR-008`](./docs/09-database-schema-and-adr.md#adr-008--conditional-future-expansion-prism-qd-weeklyevent-llms-l2-overlay-ml-stage-2))**: Weekly Tier-1 batch synthesis + fail-open event-driven Tier-2 overlay gated at `>= ₹15L–₹25L+` capital |
-| **Risk & Zero-Debt** | Global kill-switch (`harness:killswitch:global`), staleness/circuit-lock tracking, and hard-disabled Mode 4 | Non-bypassable **10-Layer `RiskGovernor`**: `Cash >= 0` / `Equity >= 0` (`DEBT_INVARIANT`), Two-Bucket outer wealth floor, `-1.0%` daily / `-5.0%` HWM halts, Stage 1 canary (`1` pos, `₹25k–₹50k`, `₹500/d` loss limit), `15:15 IST` OCO Cancel-Before-Flatten |
-| **Persistence, CI & Tests** | Redis 7 + Postgres 16 ([`docker-compose.yml`](./docker-compose.yml)), idempotent **20-table MVP schema** ([`001_phase1_mvp.sql`](./storage/postgres/001_phase1_mvp.sql)) + Stage 2 DDL ([`002_stage2_prism_qd.sql`](./storage/postgres/002_stage2_prism_qd.sql)), pooled `PostgresHarnessStore`, GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)), and **`69/69 tests passing`** (`pytest -q`, 0 skipped with live Docker DB/Redis) | PR-5..PR-7 add full harness telemetry, `Hypothesis` 10,000-draw zero-debt fuzz, anti-overfitting null gate, and Kite sandbox integration smoke tests |
+| **Runtime & API** | PR-1..PR-7 complete: hardened FastAPI service ([`app/main.py`](./app/main.py), [`app/api/v1.py`](./app/api/v1.py)) with `/api/v1/{health,stream,markets,candles,auth,kill-switch,ticks}` plus `/api/v1/{harness,risk,live}/*`, 5-baseline Stage 1 benchmark routes (`POST /api/v1/harness/benchmark`, `GET /api/v1/harness/benchmark/latest`), DB-backed promotion proof hydration (`GET /api/v1/harness/promotions`), bearer auth + rate limits, deprecation headers on 8 legacy routes, and Kite v3 OAuth + Fernet-encrypted Redis session ([`app/kite_auth.py`](./app/kite_auth.py)) | **Stage 1 MVP**: Unified Event-Driven Harness (`BACKTEST`, `PAPER_LIVE` shadow, and 4-lock `LIVE` canary) built on deterministic `OHLCV` (`DecimalCandle`), `50–500 ms` simulated latency, and `ZerodhaNSECostModel`. **Stage 2**: L2 5-level `MODE_FULL` & 500-bot Arena |
+| **NSE Sim, Harness, Risk & Validation** | Complete Stage 1 modules: [`app/sim/`](./app/sim/) (`Decimal` Apr-2025/2026 price-tiered tick grid, 12-phase late-2026 `SessionFSM` incl. CAS pilot & MWCB, `ZerodhaNSECostModel`), [`app/harness/`](./app/harness/) (`HarnessRunner`, dual-mode `SimulatedBroker`, 5 Stage 1 baselines, `benchmark.py`, `shadow.py`, `promotion.py`), [`app/risk/`](./app/risk/) (10-layer `RiskGovernor` + Hypothesis 10,000-draw zero-debt fuzz), [`app/validation/`](./app/validation/) (7-stage `CPCV`/`DSR`/`PBO`/`SPA`/MC gate), and [`app/execution/broker_kite.py`](./app/execution/broker_kite.py) (4-lock Mode 4 canary) | **Stage 2** adds `app/ml/`, `app/llm/`, `app/evolution/` (`PRISM-QD`), and L2 depth fill replay gated behind [`ADR-008`](./docs/09-database-schema-and-adr.md#adr-008--conditional-future-expansion-prism-qd-weeklyevent-llms-l2-overlay-ml-stage-2) |
+| **Operator Cockpit UI** | Stage 1A–1C complete: 4-tab React 19 + Vite 6 + TypeScript + **KLineCharts v9 (Apache-2.0)** cockpit ([`frontend/`](./frontend/)) — **`Market Terminal`**, **`Harness & Benchmark`**, **`Risk & Floor`**, and **`Promotion & Canary`** — under the permanently pinned `TopSafetyRail` (`1.2s` Hold-to-Kill, live `N/4 locks open` readout, `1.2s` Hold-to-Confirm Arm/Disarm) ([`docs/10-operator-interface-spec.md`](./docs/10-operator-interface-spec.md)) | Stage 2 panels add PRISM-QD lineage/archive heatmaps and event-overlay telemetry once `ADR-008` clears |
+| **Segment & Cadence** | Passive tick ingestion (`KiteTicker` watchdog), candle rollup (`1m`/`5m`/`15m`, `ADJUSTED`/`RAW`, DB+live merge), chunked Kite historical warmup (`scripts/backfill.py`), Mode 3 shadow runner (`scripts/run_shadow_session.py`), and 5-baseline benchmark (`scripts/run_stage1_benchmark.py`) | **Live `MIS` MVP** (`1×` cash-backed NSE cash equities, `5m–30m` horizons, **`36–54 bps` hurdle** at `3.0×` RT cost; `<= 20` SEBI mods/s cap, `<= 5 OPS` bot throttle). **`CNC`** benchmarked offline and gated in Stage 2 |
+| **Model Stack** | Zero LLM on tick path (`₹0/mo` cloud LLM spend) | **Stage 1 MVP**: **`₹0/mo` cloud LLM spend**. **Stage 2 Conditional ([`ADR-008`](./docs/09-database-schema-and-adr.md#adr-008--conditional-future-expansion-prism-qd-weeklyevent-llms-l2-overlay-ml-stage-2))**: Weekly Tier-1 batch synthesis + fail-open event-driven Tier-2 overlay gated at `>= ₹15L–₹25L+` capital |
+| **Risk & Zero-Debt** | Non-bypassable **10-Layer `RiskGovernor`** ([`app/risk/governor.py`](./app/risk/governor.py)), global kill-switch (`harness:killswitch:global`), staleness/circuit-lock tracking, `15:15 IST` OCO Cancel-Before-Flatten, `15:45 IST` `ADR-003` ephemeral tick purge, and hard-disabled 4-lock Mode 4 canary | Enforce `Cash >= 0` / `Equity >= 0` (`DEBT_INVARIANT`), Two-Bucket outer wealth floor, `-1.0%` daily / `-5.0%` HWM halts, Stage 1 canary (`1` pos, `₹25k–₹50k`, `₹500/d` loss limit) |
+| **Persistence, CI & Tests** | Redis 7 + Postgres 16 ([`docker-compose.yml`](./docker-compose.yml)), idempotent **20-table MVP schema** ([`001_phase1_mvp.sql`](./storage/postgres/001_phase1_mvp.sql)) + Stage 2 DDL ([`002_stage2_prism_qd.sql`](./storage/postgres/002_stage2_prism_qd.sql)), pooled `PostgresHarnessStore`, **4-job GitHub Actions CI** (`backend-tests`, `code-quality`, `frontend-build`, `docker-smoke` in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)), **`127/127` backend tests passing (`0` skipped)** + **`8/8` frontend Vitest tests passing** | Add real NSE multi-year OHLCV backfill, run 5-baseline Stage 1 alpha benchmark on real data, and complete `>= 20` live shadow sessions |
 
 ---
 
@@ -38,7 +38,7 @@
 
 ---
 
-## 3. Quickstart: Local Run, Operator Cockpit, Simulated Feed & Tests
+## 3. Quickstart: Local Run, Operator Cockpit, Stage 1 CLIs & Tests
 
 ### Prerequisites & Environment Setup
 
@@ -46,7 +46,7 @@
 cp .env.example .env
 python -m venv .venv
 # Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 ### Start Redis 7 & PostgreSQL 16 (Docker Compose)
@@ -72,26 +72,54 @@ AUTO_MIGRATE=true uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 Key endpoints (all 8 legacy routes remain available with deprecation headers):
-- `GET http://127.0.0.1:8000/` — Operator Cockpit (`KLineCharts` v9 SPA)
+- `GET http://127.0.0.1:8000/` — 4-tab Operator Cockpit (`KLineCharts` v9 SPA)
 - `GET http://127.0.0.1:8000/api/v1/health` — service, Redis, Postgres pool stats, and secret-free `kite_session` status
 - `GET http://127.0.0.1:8000/api/v1/stream` — live SSE (`snapshot`, `tick`, `killswitch`, `15s` `heartbeat`)
 - `GET http://127.0.0.1:8000/api/v1/markets/{symbol}` & `GET /api/v1/candles/{symbol}?timeframe=5m`
 - `GET http://127.0.0.1:8000/api/v1/auth/login` & `/api/v1/auth/callback`
 - `GET/POST http://127.0.0.1:8000/api/v1/kill-switch` · `POST /api/v1/ticks`
+- `/api/v1/harness/*` — baselines, runs (`start`/`stop`/portfolio/trades), 5-baseline Stage 1 benchmark (`POST /benchmark`, `GET /benchmark/latest`), and promotion proofs (`POST /promote`, `GET /promotions`)
+- `/api/v1/risk/*` — live risk limits/state snapshot and severity-filtered `risk_events` audit
+- `/api/v1/live/*` — 4-lock canary status readout, reconciliation view, and authenticated Arm/Disarm controls
 
-### Optional: Stream Simulated Multi-Symbol Live Ticks (Off-Hours / Dev)
+### Stage 1 Operational CLIs
 
 ```bash
+# 1) Historical data, /instruments sync & chunked Kite warmup (<= 3 req/s)
+python scripts/backfill.py sync-instruments
+python scripts/backfill.py load-ohlcv --file path/to/ohlcv.csv --timeframe 5m
+python scripts/backfill.py fetch-warmup --symbols RELIANCE,HDFCBANK --days 30 --interval 5minute
+
+# 2) Stage 1 5-baseline OHLCV alpha benchmark + 7-stage validation gate
+python scripts/run_stage1_benchmark.py --source synthetic --sessions 35 --symbols RELIANCE,HDFCBANK
+python scripts/run_stage1_benchmark.py --source postgres --products MIS,CNC --timeframe 5m --start-date 2025-01-01 --end-date 2026-12-01 --json-out benchmark.json
+python scripts/run_stage1_benchmark.py --source csv --csv-file path/to/ohlcv.csv --products MIS
+
+# 3) Mode 3 live shadow session orchestrator (ephemeral ticks, 15:15 IST flatten, 15:45 IST purge)
+python scripts/run_shadow_session.py --mock-feed --ticks 25 --genome vwap_reversion
+python scripts/run_shadow_session.py --live-kite --sync-instruments --warmup-days 5 --restore-checkpoint
+
+# Optional off-hours multi-symbol dev feed
 python scripts/sim_feed.py --seed-minutes 90 --interval 0.25
 ```
 
-### Run Regression & Live Integration Tests
+### Run Regression, Lint, Typecheck & Frontend Tests
 
 ```bash
-pytest -q --strict-markers
+# Backend (requires Docker Postgres 16 and Redis 7 running)
+APP_ENV=test POSTGRES_URL=postgresql://tradingbot:tradingbot@127.0.0.1:5432/tradingbot \
+  REDIS_URL=redis://127.0.0.1:6379/0 ALLOW_MOCK_AUTH=false \
+  pytest -q --strict-markers
+
+# Code quality
+ruff check app tests scripts .agents/hooks .agents/plugins/tradingbot-mcp
+mypy app
+
+# Frontend
+cd frontend && npm run lint && npm test && npx tsc --noEmit && npm run build && npm audit --audit-level=high
 ```
 
-With Docker Postgres 16 and Redis 7 running, expected result on `HEAD`: **`69 passed, 0 skipped`**.
+Expected results on `feat/phase1-completion`: **`127 passed, 0 skipped`** backend tests and **`8 passed`** frontend Vitest tests.
 
 ---
 
@@ -99,7 +127,7 @@ With Docker Postgres 16 and Redis 7 running, expected result on `HEAD`: **`69 pa
 
 ```text
 Trading-bot/
-├── .github/workflows/ci.yml     # 3-job CI (Postgres/Redis pytest, frontend build/audit, Docker smoke)
+├── .github/workflows/ci.yml     # 4-job CI (backend-tests, code-quality, frontend-build, docker-smoke)
 ├── app/
 │   ├── main.py                  # FastAPI lifespan, SPA static mount, legacy routes & middleware
 │   ├── config.py                # pydantic-settings Settings.from_env()
@@ -112,19 +140,26 @@ Trading-bot/
 │   ├── storage.py               # RedisStateStore, PostgresCandleStore & pooled PostgresHarnessStore
 │   ├── time_utils.py            # IST/UTC normalization & 06:00 IST Kite flush TTL helpers
 │   ├── api/                     # Versioned /api/v1 router, error envelopes & bearer auth/rate limit
-│   └── sim/                     # PR-4 NSE engine: tick_size.py, session_fsm.py, costs.py
-├── frontend/                    # React + Vite + TypeScript + KLineCharts v9 Operator Cockpit
+│   ├── execution/               # 4-lock KiteLiveBroker (hard-disabled by default)
+│   ├── harness/                 # HarnessRunner, baselines, benchmark, feeds, genome, ledger, promotion, shadow
+│   ├── risk/                    # 10-layer RiskGovernor, HardRiskLimits & KillSwitchController
+│   ├── routes/                  # harness_routes.py, risk_routes.py & live_routes.py
+│   ├── sim/                     # PR-4 NSE engine: tick_size.py, session_fsm.py, costs.py, broker_sim.py
+│   └── validation/              # 7-stage statistical validation: cv.py, stats.py, stress.py
+├── frontend/                    # React 19 + Vite 6 + TypeScript + KLineCharts v9 Operator Cockpit (4 tabs)
 ├── docs/                        # 11-file Architecture, Licensing, ADR, Schema, Ops & UI Spec
 ├── scripts/
-│   ├── backfill.py              # Day 1 sample history stub (PR-3 vendor/session loader target)
+│   ├── backfill.py              # /instruments sync, OHLCV/CA/universe/holiday loaders & chunked Kite warmup
+│   ├── run_stage1_benchmark.py  # 5-baseline Stage 1 benchmark + 7-stage validation gate CLI
+│   ├── run_shadow_session.py    # Mode 3 ephemeral live-tick shadow runner (--mock-feed / --live-kite)
 │   └── sim_feed.py              # 90m OHLCV Postgres seeder + 10-symbol quantized tick streamer
 ├── storage/postgres/
 │   ├── 001_phase1_mvp.sql       # Idempotent 20-table Phase 1 MVP schema & migration
 │   ├── 002_stage2_prism_qd.sql  # Conditional Stage 2 tables (llm_decisions, generation_lineage)
 │   └── schema.sql               # Canonical fresh-DB MVP schema
-├── tests/                       # 69 tests (API v1, live DB/Redis, market data, sim/costs, storage, SSE/UI)
+├── tests/                       # 127 tests (API v1, sim, harness, benchmark, risk fuzz, validation, shadow, live gate)
 ├── docker-compose.yml           # Redis 7 + PostgreSQL 16 (+ optional app profile)
 ├── Dockerfile & start.sh        # Non-root container (tzdata + healthcheck) & local launch script
-├── pyproject.toml & requirements.txt
+├── pyproject.toml, requirements.txt & requirements-dev.txt
 └── AGENTS.md                    # Git sync, atomic rollback commits & worktree rules
 ```

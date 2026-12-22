@@ -11,7 +11,7 @@
 | Layer | Selected Choice | Extra VPS RAM | Rationale & Rejected Alternatives |
 |---|---|---:|---|
 | **Frontend Runtime** | **Static React + Vite + TypeScript SPA** (`frontend/dist/` served by FastAPI `StaticFiles` / Nginx) | **0 MB** | Next.js SSR adds `150–300+ MB` Node.js overhead with zero SEO benefit behind a private VPN wall; Streamlit consumes `300 MB–1 GB+` per session and reruns scripts synchronously. |
-| **Charting Engine** | **TradingView `lightweight-charts` v5** (**Apache 2.0**, `~35 KB` gzipped, HTML5 Canvas) | `0 MB` | Native v5 multi-pane support (`CandlestickSeries` Pane 0 + `HistogramSeries` delta volume Pane 1), direct imperative `series.update()` avoiding React Virtual DOM churn, custom marker primitives for fills/SL/BE. |
+| **Charting Engine** | **KLineCharts v9** (**Apache 2.0**, HTML5 Canvas) | `0 MB` | Native multi-pane candlesticks + built-in indicators (`EMA`, `BOLL`, `VOL`, `RSI`, `MACD`), interactive drawing tools, IST crosshair formatting, and imperative updates avoiding React Virtual DOM churn. |
 | **Real-Time Transport** | **Server-Sent Events (`GET /api/v1/stream`)** + REST `POST /api/v1/*` commands | `< 1 MB` | Plain HTTP `text/event-stream` (`Cache-Control: no-cache`, `X-Accel-Buffering: no`) with `Last-Event-ID` replay + `@microsoft/fetch-event-source` sending `Authorization: Bearer`. Bidirectional WebSockets deferred to Stage 2 L2 depth (`>10–50 msg/s`). |
 | **Auth & Network Access** | **`127.0.0.1:8000` Private Bind** (SSH tunnel / Tailscale VPN) + Timing-Safe `HARNESS_ADMIN_TOKEN` Bearer | `0 MB` | Preserves single-operator personal trading boundary under `NSE/INSP/77559` (no multi-tenant logins, no public exposure, no raw tick CSV export per `ADR-003`). |
 
@@ -43,5 +43,5 @@
 
 ## 4. Rollout Phases (Cockpit Tabs)
 
-1. **Phase 1B (Delivered Now)**: Top Safety Rail (IST clock, `SessionPhase`, SSE heartbeat, Kite OAuth link, Hold-to-Kill), NSE Watchlist (w/ dev demo-tick injector), TradingView `lightweight-charts v5` Multi-Pane Candlestick + Volume Terminal (`1m`/`5m`/`15m`, `include_forming`, `ADJUSTED`/`RAW`), and System & Pool Operations Panel.
-2. **Stage 1B–1C Tabs (When `PR-4`..`PR-7` Land)**: Two-Bucket Floor & Risk Event Audit tab, Mode 4 4-Lock Canary Arm/Disarm control, and Backtest/Shadow Parity scorecard.
+1. **Phase 1A (`Market Terminal`, Delivered)**: Top Safety Rail (IST clock, `SessionPhase`, SSE heartbeat, Kite OAuth link, Hold-to-Kill), NSE Watchlist (w/ dev demo-tick injector), **KLineCharts v9** Candlestick + Volume Terminal (`1m`/`5m`/`15m`, `include_forming`, `ADJUSTED`/`RAW`), and System & Pool Operations Panel (live 4-lock readout).
+2. **Stage 1B–1C Tabs (Delivered)**: **`Harness & Benchmark`** (`HarnessRunsPanel`: run launcher w/ date/timeframe/basis filters, 5-baseline Stage 1 benchmark table, stop controls, `PortfolioSnapshot` round-trip trades), **`Risk & Floor`** (`RiskAuditPanel`: `SessionFSM`, `HardRiskLimits` cards, severity-filterable `risk_events`), and **`Promotion & Canary`** (`PromotionScorecardPanel` + `LiveCanaryPanel` w/ 4 individual lock badges and 1.2s Hold-to-Confirm Arm/Disarm).

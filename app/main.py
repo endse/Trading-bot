@@ -58,6 +58,7 @@ live_gate_manager = LiveGateManager(
     settings_getter=lambda: settings,
     redis_store=redis_store,
     kill_switch=kill_switch_controller,
+    harness_store=harness_store,
 )
 harness_manager = HarnessManager(
     settings_getter=lambda: settings,

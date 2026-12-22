@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Literal, Optional
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.api.schemas import APIAppError, APIMeta, APIResponse
 from app.config import Settings
 from app.harness.baselines import DEFAULT_TOKENS, default_mvp_baseline_genomes
+from app.harness.benchmark import BenchmarkConfig, run_stage1_benchmark
 from app.harness.events import DecimalCandle, MarketEvent
 from app.harness.feeds import InMemoryEventFeed, PostgresBarFeed
 from app.harness.genome import StrategyGenome
@@ -21,6 +23,9 @@ from app.risk.kill_switch import KillSwitchController
 from app.risk.limits import HardRiskLimits
 from app.sim.session_fsm import SessionFSM
 from app.storage import PostgresHarnessStore, RedisStateStore
+from app.time_utils import ensure_utc
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class RunCreateRequest(BaseModel):
@@ -32,6 +37,26 @@ class RunCreateRequest(BaseModel):
     symbols: Optional[List[str]] = None
     bars: int = Field(default=40, ge=5, le=500)
     product: Literal["MIS", "CNC"] = "MIS"
+    timeframe: Literal["1m", "5m", "15m"] = "5m"
+    price_basis: Literal["ADJUSTED", "RAW"] = "ADJUSTED"
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+
+
+class BenchmarkCreateRequest(BaseModel):
+    data_source: Literal["SYNTHETIC", "POSTGRES"] = "SYNTHETIC"
+    symbols: Optional[List[str]] = None
+    products: List[Literal["MIS", "CNC"]] = Field(default_factory=lambda: ["MIS"])
+    timeframe: Literal["1m", "5m", "15m"] = "5m"
+    price_basis: Literal["ADJUSTED", "RAW"] = "ADJUSTED"
+    sessions: int = Field(default=40, ge=10, le=500)
+    bars_per_session: int = Field(default=26, ge=12, le=75)
+    initial_cash: float = Field(default=100_000.0, gt=0.0)
+    seed: int = Field(default=42, ge=0)
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    n_bootstrap: int = Field(default=400, ge=50, le=2000)
+    n_mc_draws: int = Field(default=400, ge=50, le=2000)
 
 
 class EvaluatePromotionRequest(BaseModel):
@@ -111,12 +136,55 @@ class HarnessManager:
         self._active_runners: Dict[str, HarnessRunner] = {}
         self._portfolios: Dict[tuple[str, str], Dict[str, Any]] = {}
         self._risk_events: List[Dict[str, Any]] = []
+        self._latest_benchmark: Optional[Dict[str, Any]] = None
 
     def list_genomes(self) -> List[Dict[str, Any]]:
         return [g.model_dump(mode="json") for g in self._genomes.values()]
 
     def get_genome(self, genome_id: str) -> Optional[StrategyGenome]:
         return self._genomes.get(genome_id)
+
+    def latest_benchmark(self) -> Optional[Dict[str, Any]]:
+        return self._latest_benchmark
+
+    def run_benchmark(self, req: BenchmarkCreateRequest) -> Dict[str, Any]:
+        default_syms = tuple(self._settings_getter().instruments[:5] or ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS"])
+        symbols = tuple(s.strip().upper() for s in (req.symbols or list(default_syms)) if s.strip()) or default_syms
+        products = tuple(req.products) or ("MIS",)
+        try:
+            start_d = date.fromisoformat(req.start_date[:10]) if req.start_date else None
+            end_d = date.fromisoformat(req.end_date[:10]) if req.end_date else None
+        except ValueError as exc:
+            raise APIAppError(status_code=400, code="INVALID_DATE", message=f"Invalid date format: {exc}") from exc
+        if req.data_source == "POSTGRES" and self.harness_store._pool is None:
+            raise APIAppError(
+                status_code=503,
+                code="POSTGRES_UNAVAILABLE",
+                message="PostgreSQL pool is not open for POSTGRES benchmark source",
+            )
+        cfg = BenchmarkConfig(
+            data_source=req.data_source,
+            symbols=symbols,
+            products=products,
+            timeframe=req.timeframe,
+            price_basis=req.price_basis,
+            sessions=req.sessions,
+            bars_per_session=req.bars_per_session,
+            initial_cash=Decimal(str(req.initial_cash)),
+            seed=req.seed,
+            start_date=start_d,
+            end_date=end_d,
+            n_bootstrap=req.n_bootstrap,
+            n_mc_draws=req.n_mc_draws,
+        )
+        report = run_stage1_benchmark(
+            cfg,
+            harness_store=self.harness_store if req.data_source == "POSTGRES" else None,
+            hard_limits=self.hard_limits,
+        )
+        data = report.to_dict()
+        self._latest_benchmark = data
+        return data
 
     def list_runs(self) -> List[Dict[str, Any]]:
         return [r.to_dict() for r in self._runs.values()]
@@ -188,6 +256,7 @@ class HarnessManager:
             genome=run_genome,
             initial_cash=Decimal(str(req.initial_cash)),
             seed=req.seed,
+            primary_timeframe=req.timeframe,
             hard_limits=self.hard_limits,
             mode="BACKTEST" if req.mode == "BACKTEST" else "PAPER_LIVE",
             data_source=req.data_source,
@@ -202,15 +271,36 @@ class HarnessManager:
         rid_str = str(run_id)
         self._active_runners[rid_str] = runner
         try:
+            feed: PostgresBarFeed | InMemoryEventFeed
             if req.data_source == "POSTGRES":
-                end_ts = datetime.now(timezone.utc)
-                start_ts = end_ts - timedelta(days=30)
+                try:
+                    end_ts = (
+                        datetime.combine(date.fromisoformat(req.end_date[:10]), dtime(23, 59, 59), tzinfo=IST).astimezone(
+                            timezone.utc
+                        )
+                        if req.end_date and len(req.end_date) <= 10
+                        else (ensure_utc(req.end_date) if req.end_date else datetime.now(timezone.utc))
+                    )
+                    start_ts = (
+                        datetime.combine(date.fromisoformat(req.start_date[:10]), dtime(0, 0, 0), tzinfo=IST).astimezone(
+                            timezone.utc
+                        )
+                        if req.start_date and len(req.start_date) <= 10
+                        else (ensure_utc(req.start_date) if req.start_date else end_ts - timedelta(days=30))
+                    )
+                except ValueError as exc:
+                    raise APIAppError(
+                        status_code=400,
+                        code="INVALID_DATE",
+                        message=f"Invalid date range: {exc}",
+                    ) from exc
                 feed = PostgresBarFeed(
                     self.harness_store,
                     symbols=symbols,
-                    timeframes=("5m",),
+                    timeframes=(req.timeframe,),
                     start=start_ts,
                     end=end_ts,
+                    price_basis=req.price_basis,
                     session_fsm=SessionFSM(),
                 )
             else:
@@ -370,6 +460,20 @@ def build_harness_router(*, manager: HarnessManager, write_guard: Any, live_gate
             except Exception:
                 pass
         return APIResponse(success=True, data=proof.to_dict(), meta=_meta(request), error=None)
+
+    @router.post("/benchmark", dependencies=[Depends(write_guard)], response_model=APIResponse[Dict[str, Any]])
+    async def create_benchmark(request: Request, body: BenchmarkCreateRequest):
+        data = await run_in_threadpool(manager.run_benchmark, body)
+        return APIResponse(success=True, data=data, meta=_meta(request), error=None)
+
+    @router.get("/benchmark/latest", response_model=APIResponse[Optional[Dict[str, Any]]])
+    def get_latest_benchmark(request: Request):
+        return APIResponse(success=True, data=manager.latest_benchmark(), meta=_meta(request), error=None)
+
+    @router.get("/promotions", response_model=APIResponse[List[Dict[str, Any]]])
+    def list_promotions(request: Request):
+        proofs = live_gate.list_proofs() if live_gate is not None else []
+        return APIResponse(success=True, data=proofs, meta=_meta(request), error=None)
 
     @router.get("/portfolios/{run_id}/{bot_id}", response_model=APIResponse[Dict[str, Any]])
     def get_portfolio(request: Request, run_id: str, bot_id: str):

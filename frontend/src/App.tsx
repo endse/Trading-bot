@@ -6,22 +6,36 @@ import {
   fetchHealth,
   fetchInstruments,
   fetchKillSwitch,
+  fetchLiveStatus,
   fetchStatusData,
   postKillSwitch,
   postTick,
+  type BenchmarkRowItem,
   type CandleItem,
   type HealthData,
   type KillSwitchState,
   type KiteSessionStatus,
+  type LiveStatusData,
   type MarketStateItem,
+  type PromotionProofItem,
   type StatusData,
 } from "./api";
 import { CandleTerminal } from "./components/CandleTerminal";
+import { HarnessRunsPanel } from "./components/HarnessRunsPanel";
+import { LiveCanaryPanel } from "./components/LiveCanaryPanel";
+import { PromotionScorecardPanel } from "./components/PromotionScorecardPanel";
+import { RiskAuditPanel } from "./components/RiskAuditPanel";
 import { SystemOpsPanel } from "./components/SystemOpsPanel";
 import { TopSafetyRail } from "./components/TopSafetyRail";
 import { WatchlistPanel } from "./components/WatchlistPanel";
 
+type CockpitTab = "terminal" | "harness" | "risk" | "canary";
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState<CockpitTab>("terminal");
+  const [liveStatus, setLiveStatus] = useState<LiveStatusData | null>(null);
+  const [seedBaseline, setSeedBaseline] = useState<BenchmarkRowItem | null>(null);
+  const [lastProofId, setLastProofId] = useState<string>("");
   const [sseStatus, setSseStatus] = useState<"connecting" | "live" | "disconnected">("connecting");
   const [streamGeneration, setStreamGeneration] = useState<number>(0);
   const [lastEventTs, setLastEventTs] = useState<string | null>(null);
@@ -97,6 +111,12 @@ export default function App() {
       if (inst.symbols.length > 0) {
         const fetched = await fetchAllStates(inst.symbols);
         setStates((prev) => ({ ...prev, ...fetched }));
+      }
+      try {
+        const ls = await fetchLiveStatus();
+        setLiveStatus(ls);
+      } catch {
+        // Optional live gate poll stays silent on transient error
       }
     } catch {
       // Transient backend poll error surfaced via SSE banner / health status
@@ -228,38 +248,95 @@ export default function App() {
         onResetKillSwitch={handleResetKillSwitch}
       />
 
-      <main className="cockpit-grid">
-        <WatchlistPanel
-          configuredSymbols={configuredSymbols}
-          states={states}
-          selectedSymbol={selectedSymbol}
-          onSelectSymbol={setSelectedSymbol}
-          onInjectDemoTick={handleInjectDemoTick}
-        />
+      <nav className="tab-bar" aria-label="Operator cockpit sections">
+        {(
+          [
+            ["terminal", "Market Terminal"],
+            ["harness", "Harness & Benchmark"],
+            ["risk", "Risk & Floor"],
+            ["canary", "Promotion & Canary"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`tab-btn ${activeTab === id ? "tab-btn-active" : ""}`}
+            onClick={() => setActiveTab(id)}
+            aria-current={activeTab === id ? "page" : undefined}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
 
-        <CandleTerminal
-          symbol={selectedSymbol}
-          timeframe={timeframe}
-          includeForming={includeForming}
-          priceBasis={priceBasis}
-          candles={candles}
-          loading={candlesLoading}
-          error={candlesError}
-          onTimeframeChange={setTimeframe}
-          onIncludeFormingChange={setIncludeForming}
-          onPriceBasisChange={setPriceBasis}
-        />
+      {activeTab === "terminal" && (
+        <main className="cockpit-grid">
+          <WatchlistPanel
+            configuredSymbols={configuredSymbols}
+            states={states}
+            selectedSymbol={selectedSymbol}
+            onSelectSymbol={setSelectedSymbol}
+            onInjectDemoTick={handleInjectDemoTick}
+          />
 
-        <SystemOpsPanel
-          health={health}
-          statusData={statusData}
-          ephemeralTicks={ephemeralTicks}
-          onTokenSaved={() => {
-            setStreamGeneration((g) => g + 1);
-            void loadSystemSnapshot();
-          }}
-        />
-      </main>
+          <CandleTerminal
+            symbol={selectedSymbol}
+            timeframe={timeframe}
+            includeForming={includeForming}
+            priceBasis={priceBasis}
+            candles={candles}
+            loading={candlesLoading}
+            error={candlesError}
+            onTimeframeChange={setTimeframe}
+            onIncludeFormingChange={setIncludeForming}
+            onPriceBasisChange={setPriceBasis}
+          />
+
+          <SystemOpsPanel
+            health={health}
+            statusData={statusData}
+            ephemeralTicks={ephemeralTicks}
+            liveStatus={liveStatus}
+            onTokenSaved={() => {
+              setStreamGeneration((g) => g + 1);
+              void loadSystemSnapshot();
+            }}
+          />
+        </main>
+      )}
+
+      {activeTab === "harness" && (
+        <main className="stage-container">
+          <HarnessRunsPanel
+            onSelectBenchmarkBaseline={(row) => {
+              setSeedBaseline(row);
+              setActiveTab("canary");
+            }}
+          />
+        </main>
+      )}
+
+      {activeTab === "risk" && (
+        <main className="stage-container">
+          <RiskAuditPanel />
+        </main>
+      )}
+
+      {activeTab === "canary" && (
+        <main className="stage-container">
+          <div className="stage-stack">
+            <PromotionScorecardPanel
+              key={seedBaseline ? `${seedBaseline.genome_id}-${seedBaseline.run_id}` : "default"}
+              seedBaseline={seedBaseline}
+              onProofCreated={(proof: PromotionProofItem) => setLastProofId(proof.proof_id)}
+            />
+            <LiveCanaryPanel
+              suggestedProofId={lastProofId}
+              onStatusUpdated={setLiveStatus}
+            />
+          </div>
+        </main>
+      )}
     </div>
   );
 }

@@ -1,15 +1,16 @@
 import { useState } from "react";
-import { Database, ShieldCheck, ShieldOff } from "lucide-react";
-import { getOperatorToken, setOperatorToken, type HealthData, type StatusData } from "../api";
+import { Database, ShieldCheck, ShieldOff, Unlock } from "lucide-react";
+import { getOperatorToken, setOperatorToken, type HealthData, type LiveStatusData, type StatusData } from "../api";
 
 interface SystemOpsPanelProps {
   health: HealthData | null;
   statusData: StatusData | null;
   ephemeralTicks: number;
+  liveStatus?: LiveStatusData | null;
   onTokenSaved: () => void;
 }
 
-export function SystemOpsPanel({ health, statusData, ephemeralTicks, onTokenSaved }: SystemOpsPanelProps) {
+export function SystemOpsPanel({ health, statusData, ephemeralTicks, liveStatus, onTokenSaved }: SystemOpsPanelProps) {
   const [tokenInput, setTokenInput] = useState<string>(() => getOperatorToken());
   const [savedNotice, setSavedNotice] = useState<string>("");
 
@@ -17,6 +18,10 @@ export function SystemOpsPanel({ health, statusData, ephemeralTicks, onTokenSave
   const poolStatus = String(poolStats.status ?? (poolStats.pool_size !== undefined ? "open" : "unknown"));
   const poolSize = poolStats.pool_size !== undefined ? String(poolStats.pool_size) : "—";
   const poolAvail = poolStats.pool_available !== undefined ? String(poolStats.pool_available) : "—";
+
+  const locks = liveStatus?.unlock.locks || {};
+  const openLocks = Object.values(locks).filter(Boolean).length;
+  const isArmed = Boolean(liveStatus?.unlock.all_locks_open);
 
   const handleSaveToken = (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +38,7 @@ export function SystemOpsPanel({ health, statusData, ephemeralTicks, onTokenSave
           <Database size={14} color="#38bdf8" />
           Infrastructure, Pool &amp; Execution Safety (ADR-003 / ADR-004)
         </span>
-        <span className="brand-sub">NO RAW TICK EXPORT · HARD PAPER GUARD</span>
+        <span className="brand-sub">NO RAW TICK EXPORT · 4-LOCK PAPER GUARD</span>
       </div>
 
       <div className="ops-grid">
@@ -67,11 +72,16 @@ export function SystemOpsPanel({ health, statusData, ephemeralTicks, onTokenSave
 
         <div className="stat-box">
           <span className="stat-label">Mode 4 Live Broker</span>
-          <span className="stat-val" style={{ color: "#f59e0b", display: "flex", alignItems: "center", gap: 6 }}>
-            <ShieldOff size={15} />
-            HARD DISABLED
+          <span
+            className="stat-val"
+            style={{ color: isArmed ? "#10b981" : "#f59e0b", display: "flex", alignItems: "center", gap: 6 }}
+          >
+            {isArmed ? <Unlock size={15} /> : <ShieldOff size={15} />}
+            {isArmed ? "4/4 ARMED" : "HARD DISABLED"}
           </span>
-          <span className="brand-sub">Stage 1 Canary Gate not yet armed</span>
+          <span className="brand-sub num">
+            {liveStatus ? `${openLocks}/4 locks open · cap ₹${liveStatus.unlock.effective_capital_cap_inr}` : "Loading lock status…"}
+          </span>
         </div>
       </div>
 

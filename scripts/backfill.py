@@ -482,6 +482,58 @@ def fetch_kite_session_warmup(
     return candles
 
 
+def fetch_kite_historical_chunked(
+    kite_client: Any,
+    *,
+    instrument_token: int,
+    symbol: str,
+    interval: str = "5minute",
+    from_dt: datetime,
+    to_dt: datetime,
+    rate_limiter: TokenBucketRateLimiter | None = None,
+    session_fsm: SessionFSM | None = None,
+    harness_store: PostgresHarnessStore | None = None,
+) -> List[Candle]:
+    """Slice multi-day Kite historical ranges into <= max_days chunks at <= 3 req/s."""
+    tf = KITE_INTERVAL_MAP.get(interval)
+    if tf is None:
+        raise ValueError(f"Unsupported Kite interval: {interval!r}")
+    max_days = max(1, KITE_LOOKBACK_DAYS.get(tf, 60))
+    start_utc = ensure_utc(from_dt)
+    end_utc = ensure_utc(to_dt)
+    if end_utc <= start_utc:
+        return []
+
+    limiter = rate_limiter or TokenBucketRateLimiter(rate_per_sec=2.5)
+    fsm = session_fsm or SessionFSM()
+    deduped: Dict[datetime, Candle] = {}
+
+    chunk_start = start_utc
+    while chunk_start < end_utc:
+        chunk_end = min(end_utc, chunk_start + timedelta(days=max_days))
+        bars = fetch_kite_session_warmup(
+            kite_client,
+            instrument_token=instrument_token,
+            symbol=symbol,
+            interval=interval,
+            from_dt=chunk_start,
+            to_dt=chunk_end,
+            rate_limiter=limiter,
+            session_fsm=fsm,
+            harness_store=None,
+        )
+        for c in bars:
+            deduped[ensure_utc(c.ts)] = c
+        if chunk_end >= end_utc:
+            break
+        chunk_start = chunk_end
+
+    ordered = [deduped[k] for k in sorted(deduped.keys())]
+    if harness_store is not None and ordered:
+        harness_store.save_candles_bulk(ordered)
+    return ordered
+
+
 def _build_kite_from_redis() -> Tuple[Any, RedisStateStore]:
     from kiteconnect import KiteConnect
 
@@ -518,6 +570,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
     p_hol = sub.add_parser("load-holidays", help="Load market_holidays CSV into PostgreSQL")
     p_hol.add_argument("--file", required=True)
+
+    p_warm = sub.add_parser("fetch-warmup", help="Fetch chunked Kite historical warmup bars at <= 3 req/s")
+    p_warm.add_argument("--symbol", required=True)
+    p_warm.add_argument("--token", type=int, required=True)
+    p_warm.add_argument("--interval", default="5minute", choices=["minute", "5minute", "15minute"])
+    p_warm.add_argument("--days", type=int, default=10)
+    p_warm.add_argument("--from-redis-session", action="store_true", required=True)
 
     args = parser.parse_args(argv)
     cmd = args.cmd or "sample"
@@ -560,6 +619,19 @@ def _main(argv: Sequence[str] | None = None) -> int:
             print(f"Loaded {len(load_universe_membership_csv(args.file, harness_store=store))} universe rows")
         elif cmd == "load-holidays":
             print(f"Loaded {len(load_market_holidays_csv(args.file, harness_store=store))} market holidays")
+        elif cmd == "fetch-warmup":
+            kite_client, _ = _build_kite_from_redis()
+            now_utc = datetime.now(timezone.utc)
+            bars = fetch_kite_historical_chunked(
+                kite_client,
+                instrument_token=args.token,
+                symbol=args.symbol,
+                interval=args.interval,
+                from_dt=now_utc - timedelta(days=max(1, args.days)),
+                to_dt=now_utc,
+                harness_store=store,
+            )
+            print(f"Fetched {len(bars)} warmup bars for {args.symbol.upper()} ({args.interval})")
     finally:
         store.close()
     return 0

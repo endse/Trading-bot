@@ -74,3 +74,64 @@ describe("ApiEnvelope request error handling", () => {
     await expect(fetchHealth()).rejects.toThrow("UNAUTHORIZED: Missing bearer token");
   });
 });
+
+describe("Stage 1B-1C API wrappers", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("calls risk, harness, benchmark, promotion, and live canary routes with bearer auth", async () => {
+    const {
+      armLive,
+      createRun,
+      disarmLive,
+      evaluatePromotion,
+      fetchLiveStatus,
+      fetchPromotions,
+      fetchRiskEvents,
+      fetchRiskStatus,
+      fetchRuns,
+      runBenchmark,
+      setOperatorToken: setTok,
+    } = await import("./api");
+
+    setTok("op-secret");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {},
+        meta: { request_id: "r", timestamp: "", next_cursor: null, has_more: null },
+        error: null,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRiskStatus();
+    await fetchRiskEvents({ severity: "BLOCK", limit: 25 });
+    await fetchRuns();
+    await createRun({ mode: "BACKTEST", data_source: "SYNTHETIC", initial_cash: 100000, seed: 42, product: "MIS" });
+    await runBenchmark({ data_source: "SYNTHETIC", products: ["MIS"], timeframe: "5m", price_basis: "ADJUSTED" });
+    await evaluatePromotion("g-1", { backtest_run_id: "r-1" });
+    await fetchPromotions();
+    await fetchLiveStatus();
+    await armLive({ proof_id: "p-1", capital_cap_inr: 25000 });
+    await disarmLive();
+
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toContain("/api/v1/risk/status");
+    expect(urls).toContain("/api/v1/risk/events?severity=BLOCK&limit=25");
+    expect(urls).toContain("/api/v1/harness/runs");
+    expect(urls).toContain("/api/v1/harness/benchmark");
+    expect(urls).toContain("/api/v1/harness/genomes/g-1/evaluate-promotion");
+    expect(urls).toContain("/api/v1/harness/promotions");
+    expect(urls).toContain("/api/v1/live/status");
+    expect(urls).toContain("/api/v1/live/arm");
+    expect(urls).toContain("/api/v1/live/disarm");
+
+    const armCall = fetchMock.mock.calls.find((c) => String(c[0]) === "/api/v1/live/arm");
+    expect((armCall?.[1] as RequestInit | undefined)?.headers).toMatchObject({ Authorization: "Bearer op-secret" });
+  });
+});

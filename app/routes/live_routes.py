@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -17,7 +18,7 @@ from app.execution.broker_kite import (
 )
 from app.harness.promotion import CanaryRampManager, PromotionProof
 from app.risk.kill_switch import KillSwitchController
-from app.storage import RedisStateStore
+from app.storage import PostgresHarnessStore, RedisStateStore
 
 
 class ArmLiveRequest(BaseModel):
@@ -36,10 +37,12 @@ class LiveGateManager:
         settings_getter: Callable[[], Settings],
         redis_store: RedisStateStore,
         kill_switch: KillSwitchController,
+        harness_store: PostgresHarnessStore | None = None,
     ) -> None:
         self._settings_getter = settings_getter
         self.redis_store = redis_store
         self.kill_switch = kill_switch
+        self.harness_store = harness_store
         self.canary = CanaryRampManager()
         self._proofs: Dict[str, PromotionProof] = {}
         self.last_reconciliation: Optional[Dict[str, Any]] = None
@@ -47,14 +50,50 @@ class LiveGateManager:
     def store_proof(self, proof: PromotionProof) -> None:
         self._proofs[str(proof.proof_id)] = proof
 
+    def list_proofs(self) -> List[Dict[str, Any]]:
+        ordered = sorted(self._proofs.values(), key=lambda p: p.created_at, reverse=True)
+        return [p.to_dict() for p in ordered]
+
     def get_proof(self, proof_id: str) -> Optional[PromotionProof]:
-        return self._proofs.get(proof_id)
+        cached = self._proofs.get(proof_id)
+        if cached is not None:
+            return cached
+        if self.harness_store is None or self.harness_store._pool is None:
+            return None
+        try:
+            row = self.harness_store.get_promotion_proof(proof_id)
+        except Exception:
+            return None
+        if row is None:
+            return None
+        checks_json = row.get("checks_json") or {}
+        checks_map = checks_json.get("checks") if isinstance(checks_json, dict) else {}
+        if not isinstance(checks_map, dict):
+            checks_map = {}
+        metrics_map = checks_json.get("metrics") if isinstance(checks_json, dict) else {}
+        if not isinstance(metrics_map, dict):
+            metrics_map = {}
+        failed = tuple(str(k) for k, ok in checks_map.items() if not ok)
+        proof = PromotionProof(
+            proof_id=UUID(str(row["proof_id"])),
+            genome_id=UUID(str(row["genome_id"])),
+            backtest_run_id=UUID(str(row["backtest_run_id"])),
+            paper_run_ids=tuple(UUID(str(x)) for x in (row.get("paper_run_ids") or [])),
+            passed=bool(row["passed"]),
+            checks={str(k): bool(v) for k, v in checks_map.items()},
+            failed_checks=failed,
+            metrics=dict(metrics_map),
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+        )
+        self._proofs[str(proof.proof_id)] = proof
+        return proof
 
     def status(self) -> Dict[str, Any]:
         current = self._settings_getter()
         now_utc = datetime.now(timezone.utc)
         lease = self.redis_store.get_state(LIVE_UNLOCK_REDIS_KEY)
-        proof_obj = self._proofs.get(str(lease.get("proof_id"))) if isinstance(lease, dict) and lease.get("proof_id") else None
+        proof_obj = self.get_proof(str(lease.get("proof_id"))) if isinstance(lease, dict) and lease.get("proof_id") else None
         mode = "LIVE" if isinstance(lease, dict) else "SHADOW"
         unlock = evaluate_four_locks(
             settings=current,
@@ -89,7 +128,7 @@ class LiveGateManager:
                 code="LIVE_EXECUTION_LOCKED",
                 message="ENV lock closed: LIVE_CAPITAL_CAP_INR must be > 0",
             )
-        proof = self._proofs.get(req.proof_id)
+        proof = self.get_proof(req.proof_id)
         if proof is None or not proof.passed or proof.expires_at <= now_utc:
             raise APIAppError(
                 status_code=403,
