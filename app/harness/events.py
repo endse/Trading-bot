@@ -226,6 +226,14 @@ class FeatureSnapshot:
     depth_liq_10bps_inr: Decimal | None = None
     depth_liq_25bps_inr: Decimal | None = None
     meta_prob_up: float | None = None
+    # Stage 2 PR-8a causal NSE covariates (defaulted for full v1_ohlcv backward compat)
+    ist_session_sin: float = 0.0
+    ist_session_cos: float = 0.0
+    session_window_code: int = 0
+    parkinson_vol_30m: float = 0.0
+    india_vix_zscore: float | None = None
+    nifty_rel_strength_bps: float | None = None
+    usdinr_ret_bps: float | None = None
 
 
 @dataclass(frozen=True)

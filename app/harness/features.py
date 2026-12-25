@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, time
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median
 from typing import Deque, Dict, Mapping, Protocol
@@ -112,6 +112,114 @@ def _compute_vols(bars: Deque[DecimalCandle]) -> tuple[float, float, float]:
     return realized_30m, sigma_ann, vol_z
 
 
+def _compute_parkinson_vol(bars: Deque[DecimalCandle], window: int = 6) -> float:
+    """Causal Parkinson high-low range volatility over the most recent bars."""
+    if not bars:
+        return 0.0
+    recent = list(bars)[-window:]
+    sq_logs: list[float] = []
+    for bar in recent:
+        if bar.high > 0 and bar.low > 0 and bar.high >= bar.low:
+            hl = math.log(float(bar.high) / float(bar.low))
+            sq_logs.append(hl * hl)
+    if not sq_logs:
+        return 0.0
+    denom = 4.0 * len(sq_logs) * math.log(2.0)
+    return math.sqrt(sum(sq_logs) / denom)
+
+
+def _compute_ist_session_features(ts_utc) -> tuple[float, float, int]:
+    """Cyclical NSE continuous-session encoding and U-shaped vol window code (IST)."""
+    ist_t = ensure_utc(ts_utc).astimezone(IST).time()
+    open_t = time(9, 15)
+    close_t = time(15, 30)
+    if ist_t < open_t or ist_t >= close_t:
+        return 0.0, 0.0, 0
+
+    mins = (ist_t.hour * 60 + ist_t.minute) - (9 * 60 + 15)
+    frac = max(0.0, min(1.0, mins / 375.0))
+    angle = 2.0 * math.pi * frac
+    sin_v = round(math.sin(angle), 6)
+    cos_v = round(math.cos(angle), 6)
+
+    if ist_t < time(9, 45):
+        win = 1  # Opening imbalance
+    elif ist_t < time(11, 30):
+        win = 2  # Morning trend
+    elif ist_t < time(13, 30):
+        win = 3  # Midday chop
+    elif ist_t < time(14, 30):
+        win = 4  # Afternoon flow
+    else:
+        win = 5  # MIS square-off flow
+    return sin_v, cos_v, win
+
+
+ML_FEATURE_NAMES: tuple[str, ...] = (
+    "spread_bps",
+    "spread_ratio",
+    "atr_pct_primary",
+    "sigma_ann",
+    "realized_vol_30m",
+    "parkinson_vol_30m",
+    "vol_zscore",
+    "vwap_dev_bps",
+    "vwap_zscore",
+    "rsi_norm",
+    "rel_vol",
+    "ist_session_sin",
+    "ist_session_cos",
+    "session_window_code",
+    "india_vix_zscore",
+    "nifty_rel_strength_bps",
+    "usdinr_ret_bps",
+)
+
+
+def extract_ml_feature_vector(snap: FeatureSnapshot, *, primary_timeframe: str = "5m") -> dict[str, float]:
+    """Stationary, point-in-time feature dictionary shared by ML training and live serving."""
+    ltp_f = float(snap.ltp) if snap.ltp > 0 else 0.0
+    atr_dec = snap.atr_14.get(primary_timeframe)
+    if atr_dec is None and snap.atr_14:
+        atr_dec = next(iter(snap.atr_14.values()))
+    atr_pct = (float(atr_dec) / ltp_f * 10000.0) if (atr_dec is not None and ltp_f > 0.0) else 0.0
+
+    sp_f = float(snap.spread_bps)
+    med_sp_f = float(snap.median_spread_bps)
+    spread_ratio = (sp_f / med_sp_f) if med_sp_f > 1e-6 else 1.0
+
+    vwap_f = float(snap.vwap_intraday)
+    vwap_dev_bps = ((ltp_f - vwap_f) / vwap_f * 10000.0) if (ltp_f > 0.0 and vwap_f > 0.0) else 0.0
+
+    return {
+        "spread_bps": sp_f,
+        "spread_ratio": spread_ratio,
+        "atr_pct_primary": atr_pct,
+        "sigma_ann": float(snap.sigma_ann),
+        "realized_vol_30m": float(snap.realized_vol_30m),
+        "parkinson_vol_30m": float(snap.parkinson_vol_30m),
+        "vol_zscore": float(snap.vol_zscore),
+        "vwap_dev_bps": vwap_dev_bps,
+        "vwap_zscore": float(snap.vwap_zscore),
+        "rsi_norm": float(snap.rsi_norm),
+        "rel_vol": float(snap.rel_vol),
+        "ist_session_sin": float(snap.ist_session_sin),
+        "ist_session_cos": float(snap.ist_session_cos),
+        "session_window_code": float(snap.session_window_code),
+        "india_vix_zscore": float(snap.india_vix_zscore) if snap.india_vix_zscore is not None else 0.0,
+        "nifty_rel_strength_bps": (
+            float(snap.nifty_rel_strength_bps) if snap.nifty_rel_strength_bps is not None else 0.0
+        ),
+        "usdinr_ret_bps": float(snap.usdinr_ret_bps) if snap.usdinr_ret_bps is not None else 0.0,
+    }
+
+
+def extract_ml_feature_row(snap: FeatureSnapshot, *, primary_timeframe: str = "5m") -> tuple[float, ...]:
+    """Ordered stationary feature tuple aligned strictly with ML_FEATURE_NAMES."""
+    vec = extract_ml_feature_vector(snap, primary_timeframe=primary_timeframe)
+    return tuple(vec[name] for name in ML_FEATURE_NAMES)
+
+
 class OHLCVFeatureEngine:
     """Causal v1_ohlcv feature engine (strictly zero-lookahead, L2 fields None)."""
 
@@ -126,6 +234,25 @@ class OHLCVFeatureEngine:
         self.primary_timeframe = primary_timeframe
         self.tick_overrides = dict(tick_overrides or {})
         self._states: Dict[str, _SymbolState] = {}
+        self._india_vix_zscore: float | None = None
+        self._usdinr_ret_bps: float | None = None
+        self._nifty_rel_strength_bps: Dict[str, float] = {}
+
+    def update_macro_context(
+        self,
+        *,
+        india_vix_zscore: float | None = None,
+        usdinr_ret_bps: float | None = None,
+        nifty_rel_strength_bps: Mapping[str, float] | None = None,
+    ) -> None:
+        """Record latest point-in-time macro/index covariates (strictly causal)."""
+        if india_vix_zscore is not None:
+            self._india_vix_zscore = float(india_vix_zscore)
+        if usdinr_ret_bps is not None:
+            self._usdinr_ret_bps = float(usdinr_ret_bps)
+        if nifty_rel_strength_bps is not None:
+            for sym, val in nifty_rel_strength_bps.items():
+                self._nifty_rel_strength_bps[sym.strip().upper()] = float(val)
 
     def _state_for(self, symbol: str) -> _SymbolState:
         sym = symbol.strip().upper()
@@ -161,11 +288,14 @@ class OHLCVFeatureEngine:
 
         if primary_dq:
             realized_30m, sigma_ann, vol_z = _compute_vols(primary_dq)
+            parkinson_30m = _compute_parkinson_vol(primary_dq, window=6)
             rsi_norm = _compute_rsi_norm(primary_dq)
             rel_vol = _compute_rel_vol(primary_dq)
         else:
-            realized_30m = sigma_ann = vol_z = rsi_norm = 0.0
+            realized_30m = parkinson_30m = sigma_ann = vol_z = rsi_norm = 0.0
             rel_vol = 1.0
+
+        ist_sin, ist_cos, win_code = _compute_ist_session_features(ts_utc)
 
         spread_bps = self._spread_bps(st.bid, st.ask, st.ltp)
         median_spread = (
@@ -205,6 +335,13 @@ class OHLCVFeatureEngine:
             vwap_zscore=vwap_z,
             rsi_norm=rsi_norm,
             rel_vol=rel_vol,
+            ist_session_sin=ist_sin,
+            ist_session_cos=ist_cos,
+            session_window_code=win_code,
+            parkinson_vol_30m=parkinson_30m,
+            india_vix_zscore=self._india_vix_zscore,
+            nifty_rel_strength_bps=self._nifty_rel_strength_bps.get(symbol),
+            usdinr_ret_bps=self._usdinr_ret_bps,
         )
 
     def update(self, event: MarketEvent) -> FeatureSnapshot | None:
