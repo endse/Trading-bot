@@ -1,0 +1,7 @@
+# Optional Stage 2 PR-8b GPU / Hugging Face worker dependencies (RTX 4050 6 GB)
+# Install separately from core CPU requirements.txt:
+#   pip install -r requirements-gpu.txt
+torch>=2.4.0
+transformers>=4.46.0
+safetensors>=0.4.5
+huggingface-hub>=0.26.0
